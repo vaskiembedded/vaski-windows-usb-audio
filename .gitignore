@@ -1,0 +1,30 @@
+# compile output folder
+/src/vsfiles/**/*.*
+
+/build/staging/**/*.*
+
+/src/**/.vs/**/*.*
+/src/**/packages/**/*.*
+
+/src/installer/obj/**/*.*
+/src/installer/bin/**/*.*
+
+# Compiled Object files
+*.obj
+
+# debug symbols
+*.pdb
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled Dynamic libraries
+*.dll
+
+# Compiled Static libraries
+*.lib
+
+# Executables and Installers
+*.exe
+*.msi
