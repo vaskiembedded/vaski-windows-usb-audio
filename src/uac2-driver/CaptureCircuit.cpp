@@ -400,6 +400,18 @@ Return Value:
 
         RETURN_NTSTATUS_IF_FAILED(AudioIsochronousEngine->GetStreamChannelInfo(true, numOfChannels, terminalType, terminalLink, volumeUnitID, muteUnitID));
         RETURN_NTSTATUS_IF_FAILED(AudioIsochronousEngine->GetStreamDevices(true, numOfDevices));
+
+        //
+        // A mixer or multichannel interface that reports its whole input stream as one microphone is
+        // split into several stereo inputs here. Those are line inputs, not microphones. As microphones,
+        // Windows attaches voice effects such as Voice Clarity to them, which suppress quiet or
+        // non-speech audio.
+        //
+        if ((numOfDevices > 1) && (terminalType == NS_USBAudio0200::MICROPHONE))
+        {
+            terminalType = static_cast<USHORT>(NS_USBAudio0200::LINE_CONNECTOR);
+        }
+
         numOfRemainingChannels = numOfChannels;
 
         if (numOfChannels == 0)
