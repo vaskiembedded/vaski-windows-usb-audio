@@ -15,7 +15,7 @@ Class=MEDIA
 ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%ManufacturerName%
 CatalogFile=USBAudio2-ACX.cat
-DriverVer=11/19/2026,0.1.0.0
+DriverVer=12/29/2026,0.1.0.3
 PnpLockDown=1
 
 [DestinationDirs]
@@ -32,10 +32,12 @@ USBAudio2-ACX.sys  = 1,,
 ;*****************************************
 
 [Manufacturer]
-%ManufacturerName%=Standard,NT$ARCH$.10.0...22621 ; %13% support introduced in build 22621
+%ManufacturerName%=Standard,NT$ARCH$.10.0...19041 ; Windows 10, version 2004: first release with ACX 1.1 and KMDF 1.31
 
-[Standard.NT$ARCH$.10.0...22621]
+[Standard.NT$ARCH$.10.0...19041]
 %USBAudio2-ACX.DeviceDesc%=USBAudio2-ACX_Device, USBAudio2-ACX\ChosenInDriverSelector
+; Rodec MX Modular: USB Audio 2.0 function only
+%RodecMXModular.DeviceDesc%=USBAudio2-ACX_Device, USB\VID_AA54&PID_7F0B&MI_01
 
 
 [USBAudio2-ACX_Device.NT]
@@ -142,6 +144,7 @@ PKEY_AudioEndpoint_Default_VolumeInDb        = "{1DA5D803-D492-4EDD-8C23-E0C0FFE
 ManufacturerName="USBAudio2-ACX"
 DiskName = "Windows USB Audio 2 (ACX) Disk Installation Disk"
 USBAudio2-ACX.DeviceDesc = "USBAudio2-ACX"
+RodecMXModular.DeviceDesc = "Rodec MX Modular (USBAudio2-ACX)"
 USBAudio2-ACX.SVCDESC = "Windows USB Audio 2 (ACX)"
 
 ;; Friendly names

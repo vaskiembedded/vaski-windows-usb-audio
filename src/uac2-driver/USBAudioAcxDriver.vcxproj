@@ -83,7 +83,9 @@
     <ACX_VERSION_MAJOR>1</ACX_VERSION_MAJOR>
     <ACX_VERSION_MINOR>1</ACX_VERSION_MINOR>
     <KMDF_VERSION_MAJOR>1</KMDF_VERSION_MAJOR>
-    <KMDF_VERSION_MINOR>33</KMDF_VERSION_MINOR>
+    <KMDF_VERSION_MINOR>31</KMDF_VERSION_MINOR>
+    <!-- Windows 10, version 2004: only use APIs that exist there -->
+    <_NT_TARGET_VERSION>0xA000008</_NT_TARGET_VERSION>
     <ProjectGuid>{173B1781-B897-4CA8-A2F7-FC8CB0D615C4}</ProjectGuid>
     <TemplateGuid>{8c0e3d8b-df43-455b-815a-4a0e72973bc6}</TemplateGuid>
     <TargetFrameworkVersion>v4.5</TargetFrameworkVersion>
