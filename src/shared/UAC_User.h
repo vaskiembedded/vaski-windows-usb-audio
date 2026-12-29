@@ -138,6 +138,8 @@ enum class KsPropertyUACLowLatencyAudio
     GetOutputLatency = 16,
     SetAsioDevice = 17,
     GetAsioDevice = 18,
+    GetSharingState = 19,
+    SetDefaultSampleRate = 20,
 };
 
 constexpr int toInt(KsPropertyUACLowLatencyAudio Property)
@@ -212,6 +214,21 @@ typedef struct _UAC_AUDIO_PROPERTY
     BOOLEAN         IsAccessible;                             //
     BOOLEAN         IsEnableASIO;                             //
 } UAC_AUDIO_PROPERTY, *PUAC_AUDIO_PROPERTY;
+
+enum class UACDeviceOwner : ULONG
+{
+    None = 0,      // Ordinary (shared mode) audio
+    Exclusive = 1, // WASAPI exclusive mode application
+    Asio = 2,      // ASIO application
+};
+
+typedef struct UAC_SHARING_STATE_
+{
+    ULONG          DefaultSampleRate; // Used by ordinary audio, and restored when an owner releases the device
+    ULONG          CurrentSampleRate;
+    UACDeviceOwner Owner;
+    ULONG          OwnerProcessId; // 0 when Owner is None
+} UAC_SHARING_STATE, *PUAC_SHARING_STATE;
 
 typedef struct UAC_CHANNEL_INFO_
 {

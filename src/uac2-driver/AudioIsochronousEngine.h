@@ -461,7 +461,28 @@ class AudioIsochronousEngine
     StreamSetDataFormat(
         _In_ bool          isInput,
         _In_ ULONG         deviceIndex,
-        _In_ ACXDATAFORMAT dataFormat
+        _In_ ACXDATAFORMAT dataFormat,
+        _In_opt_ HANDLE    exclusiveProcessId
+    );
+
+    // Called when a stream's buffers are allocated. An exclusive mode application allocates them from its own
+    // process, while the Windows audio engine both creates and allocates the streams of ordinary audio.
+    // exclusiveProcessId receives nullptr for ordinary audio.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    NTSTATUS
+    StreamAcquireAccess(
+        _In_ bool      isInput,
+        _In_ HANDLE    creatorProcessId,
+        _Out_ HANDLE & exclusiveProcessId
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void
+    StreamReleaseAccess(
+        _In_ bool         isInput,
+        _Inout_ HANDLE & exclusiveProcessId
     );
 
     __drv_maxIRQL(PASSIVE_LEVEL)
@@ -491,7 +512,8 @@ class AudioIsochronousEngine
     StreamRun(
         _In_ bool          isInput,
         _In_ ULONG         deviceIndex,
-        _In_ ACXDATAFORMAT dataFormat
+        _In_ ACXDATAFORMAT dataFormat,
+        _In_opt_ HANDLE    exclusiveProcessId
     );
 
     __drv_maxIRQL(PASSIVE_LEVEL)
@@ -603,6 +625,21 @@ class AudioIsochronousEngine
     NTSTATUS
     ChangeSampleRate(
         _In_ ULONG desiredSampleRate
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS
+    SetDefaultSampleRate(
+        _In_ ULONG sampleRate
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void
+    GetSharingState(
+        _Out_ UAC_SHARING_STATE & sharingState
     );
 
     __drv_maxIRQL(PASSIVE_LEVEL)
@@ -966,6 +1003,26 @@ class AudioIsochronousEngine
     _Requires_lock_held_(m_streamWaitLock)
     NTSTATUS ReleaseAsioResources();
 
+    // True if an exclusive mode or ASIO application owns the device and the caller isn't that owner.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Requires_lock_held_(m_streamWaitLock)
+    bool IsOwnedByAnother(
+        _In_opt_ HANDLE exclusiveProcessId
+    );
+
+    // Pauses ordinary audio and remembers the device format it uses.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Requires_lock_held_(m_streamWaitLock)
+    void BeginDeviceOwnership();
+
+    // Restores the format of ordinary audio and resumes it.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Requires_lock_held_(m_streamWaitLock)
+    void EndDeviceOwnership();
+
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
     _Requires_lock_held_(m_streamWaitLock)
@@ -1058,6 +1115,16 @@ class AudioIsochronousEngine
         _Out_writes_(4) WCHAR * stringBuffer
     );
 
+    typedef struct _DEVICE_FORMAT
+    {
+        ULONG           SampleRate;
+        UACSampleFormat SampleFormat;
+        ULONG           InputBytesPerSample;
+        ULONG           InputValidBitsPerSample;
+        ULONG           OutputBytesPerSample;
+        ULONG           OutputValidBitsPerSample;
+    } DEVICE_FORMAT;
+
     PDEVICE_CONTEXT                m_deviceContext{nullptr};
     USBAudioStreamInterfaceGroup * m_usbAudioStreamInterfaceGroup{nullptr};
     AsioBufferObject *             m_asioBufferObject{nullptr};
@@ -1080,6 +1147,12 @@ class AudioIsochronousEngine
     WDFWAITLOCK                    m_streamWaitLock{nullptr};
     WDFWAITLOCK                    m_streamEngineWaitLock{nullptr};
     WDFFILEOBJECT                  m_asioOwner{};
+    HANDLE                         m_asioProcessId{nullptr};
+    HANDLE                         m_exclusiveProcessId{nullptr};
+    ULONG                          m_exclusiveInputStreams{0};
+    ULONG                          m_exclusiveOutputStreams{0};
+    ULONG                          m_defaultSampleRate{UAC_DEFAULT_SAMPLE_RATE};
+    DEVICE_FORMAT                  m_ordinaryFormat{}; // Valid while the device has an owner
     WDFFILEOBJECT                  m_resetRequestOwner{};
     LONG                           m_startCounterAsio{0};
     LONG                           m_startCounterWdmAudio{0};

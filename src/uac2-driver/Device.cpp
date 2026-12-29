@@ -2050,6 +2050,81 @@ Exit:
 
 PAGED_CODE_SEG
 _Use_decl_annotations_
+VOID EvtUSBAudioAcxDriverGetSharingState(
+    WDFOBJECT  object,
+    WDFREQUEST request
+)
+{
+    NTSTATUS               status = STATUS_NOT_SUPPORTED;
+    ULONG_PTR              outDataCb = 0;
+    ACX_REQUEST_PARAMETERS params{};
+
+    PAGED_CODE();
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
+
+    ACX_REQUEST_PARAMETERS_INIT(&params);
+    AcxRequestGetParameters(request, &params);
+
+    CODEC_CIRCUIT_CONTEXT * circuitContext = GetCircuitContext((ACXCIRCUIT)object);
+
+    if ((circuitContext == nullptr) || (params.Parameters.Property.Verb != AcxPropertyVerbGet) || (params.Parameters.Property.Value == nullptr) || (params.Parameters.Property.ValueCb < sizeof(UAC_SHARING_STATE)))
+    {
+        status = STATUS_INVALID_PARAMETER;
+    }
+    else if (circuitContext->AudioIsochronousEngine != nullptr)
+    {
+        circuitContext->AudioIsochronousEngine->GetSharingState(*static_cast<UAC_SHARING_STATE *>(params.Parameters.Property.Value));
+        outDataCb = sizeof(UAC_SHARING_STATE);
+        status = STATUS_SUCCESS;
+    }
+
+    WdfRequestCompleteWithInformation(request, status, outDataCb);
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+VOID EvtUSBAudioAcxDriverSetDefaultSampleRate(
+    WDFOBJECT  object,
+    WDFREQUEST request
+)
+{
+    NTSTATUS               status = STATUS_NOT_SUPPORTED;
+    ULONG_PTR              outDataCb = 0;
+    ACX_REQUEST_PARAMETERS params{};
+
+    PAGED_CODE();
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
+
+    ACX_REQUEST_PARAMETERS_INIT(&params);
+    AcxRequestGetParameters(request, &params);
+
+    CODEC_CIRCUIT_CONTEXT * circuitContext = GetCircuitContext((ACXCIRCUIT)object);
+
+    if ((circuitContext == nullptr) || (params.Parameters.Property.Verb != AcxPropertyVerbSet) || (params.Parameters.Property.Value == nullptr) || (params.Parameters.Property.ValueCb < sizeof(ULONG)))
+    {
+        status = STATUS_INVALID_PARAMETER;
+    }
+    else if (circuitContext->AudioIsochronousEngine != nullptr)
+    {
+        const ULONG sampleRate = *static_cast<ULONG *>(params.Parameters.Property.Value);
+
+        if ((circuitContext->AudioIsochronousEngine->GetAudioStreamPropertySet().AudioProperty.SupportedSampleRate & GetSampleRateMask(sampleRate)) == 0)
+        {
+            status = STATUS_INVALID_PARAMETER;
+        }
+        else
+        {
+            status = circuitContext->AudioIsochronousEngine->SetDefaultSampleRate(sampleRate);
+        }
+    }
+
+    WdfRequestCompleteWithInformation(request, status, outDataCb);
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
 VOID EvtUSBAudioAcxDriverGetAsioOwnership(
     WDFOBJECT  object,
     WDFREQUEST request

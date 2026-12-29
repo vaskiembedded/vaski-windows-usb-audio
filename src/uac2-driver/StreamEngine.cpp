@@ -77,7 +77,8 @@ CStreamEngine::CStreamEngine(
       m_deviceIndex(DeviceIndex),
       m_channel(Channel),
       m_numOfChannelsPerDevice(NumOfChannelsPerDevice),
-      m_offload(Offload)
+      m_offload(Offload),
+      m_creatorProcessId(PsGetCurrentProcessId())
 {
     PAGED_CODE();
     GUID ksDataFormatSubType = AcxDataFormatGetSubFormat(StreamFormat);
@@ -140,6 +141,9 @@ CStreamEngine::AllocateRtPackets(
         status = STATUS_INVALID_PARAMETER;
         goto exit;
     }
+
+    status = m_audioIsochronousEngine->StreamAcquireAccess(m_input, m_creatorProcessId, m_exclusiveProcessId);
+    IF_FAILED_JUMP(status, exit);
 
     status = RtlSizeTMult(PacketCount, sizeof(ACX_RTPACKET), &packetsSize);
     if (!NT_SUCCESS(status))
@@ -230,6 +234,10 @@ exit:
     {
         FreeRtPackets(packets, PacketCount);
     }
+    if (!NT_SUCCESS(status))
+    {
+        m_audioIsochronousEngine->StreamReleaseAccess(m_input, m_exclusiveProcessId);
+    }
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit %!STATUS!", status);
     return status;
 }
@@ -261,6 +269,9 @@ VOID CStreamEngine::FreeRtPackets(
 
     delete[] Packets;
     Packets = nullptr;
+
+    m_audioIsochronousEngine->StreamReleaseAccess(m_input, m_exclusiveProcessId);
+
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit");
 }
 
@@ -394,7 +405,7 @@ CStreamEngine::Run()
 
     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_CIRCUIT, "this = %p, m_streamFormat = %p", this, m_streamFormat);
 
-    status = m_audioIsochronousEngine->StreamRun(m_input, m_deviceIndex, m_streamFormat);
+    status = m_audioIsochronousEngine->StreamRun(m_input, m_deviceIndex, m_streamFormat, m_exclusiveProcessId);
     IF_FAILED_JUMP(status, exit);
 
     m_currentState = AcxStreamStateRun;
@@ -605,12 +616,12 @@ CRenderStreamEngine::PrepareHardware()
     //
     // StreamSetDataFormat() does not reconfigure the shared device if the
     // requested format already matches the current device format; it only
-    // updates the per-direction RT packet format. While ASIO owns the device,
-    // a different format is rejected with STATUS_NOT_SUPPORTED. StreamRun()
+    // updates the per-direction RT packet format. While an ASIO or exclusive mode
+    // application owns the device, other streams get STATUS_DEVICE_BUSY. StreamRun()
     // verifies that the device format still matches this stream's format
     // before starting.
     //
-    status = m_audioIsochronousEngine->StreamSetDataFormat(m_input, m_deviceIndex, m_streamFormat);
+    status = m_audioIsochronousEngine->StreamSetDataFormat(m_input, m_deviceIndex, m_streamFormat, m_exclusiveProcessId);
     RETURN_NTSTATUS_IF_FAILED(status);
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit %!STATUS!", status);
@@ -811,12 +822,12 @@ CCaptureStreamEngine::PrepareHardware()
     //
     // StreamSetDataFormat() does not reconfigure the shared device if the
     // requested format already matches the current device format; it only
-    // updates the per-direction RT packet format. While ASIO owns the device,
-    // a different format is rejected with STATUS_NOT_SUPPORTED. StreamRun()
+    // updates the per-direction RT packet format. While an ASIO or exclusive mode
+    // application owns the device, other streams get STATUS_DEVICE_BUSY. StreamRun()
     // verifies that the device format still matches this stream's format
     // before starting.
     //
-    status = m_audioIsochronousEngine->StreamSetDataFormat(m_input, m_deviceIndex, m_streamFormat);
+    status = m_audioIsochronousEngine->StreamSetDataFormat(m_input, m_deviceIndex, m_streamFormat, m_exclusiveProcessId);
     RETURN_NTSTATUS_IF_FAILED(status);
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit %!STATUS!", status);

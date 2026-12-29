@@ -237,6 +237,8 @@ class CStreamEngine
     ULONG                    m_channel;
     ULONG                    m_numOfChannelsPerDevice;
     BOOL                     m_offload;
+    HANDLE                   m_creatorProcessId;
+    HANDLE                   m_exclusiveProcessId{nullptr}; // Set for a stream of an exclusive mode application
 
     virtual __drv_maxIRQL(DISPATCH_LEVEL)
     ULONG

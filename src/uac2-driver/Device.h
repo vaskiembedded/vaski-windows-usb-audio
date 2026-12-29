@@ -244,7 +244,6 @@ typedef struct _AUDIO_STREAM_PROPERTY_SET
     AUDIO_PROPERTY      OutputProperty;
     FEEDBACK_PROPERTY   FeedbackProperty;
     INTERNAL_PARAMETERS InternalParameters;
-    UACSampleFormat     SampleFormatBackup;
     UACSampleFormat     DesiredSampleFormat;
     ULONG               ClassicFramesPerIrp;
     bool                IsDeviceAdaptive;    // True if the output Endpoint is Adaptive
@@ -533,6 +532,12 @@ EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverSetAsioDevice;
 
 PAGED_CODE_SEG
 EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverGetAsioDevice;
+
+PAGED_CODE_SEG
+EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverGetSharingState;
+
+PAGED_CODE_SEG
+EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverSetDefaultSampleRate;
 
 __drv_maxIRQL(DISPATCH_LEVEL)
 NONPAGED_CODE_SEG

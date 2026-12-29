@@ -271,6 +271,7 @@ AudioIsochronousEngine::Initialize()
 
     LoadSampleRateFromRegistry(m_deviceContext->Device, desiredSampleRate);
     RETURN_NTSTATUS_IF_FAILED(m_usbAudioStreamInterfaceGroup->GetNearestSupportedSampleRate(m_audioStreamPropertySet, desiredSampleRate));
+    m_defaultSampleRate = desiredSampleRate;
 
     ULONG inputBytesPerSample = 0;
     ULONG inputValidBitsPerSample = 0;
@@ -3406,7 +3407,8 @@ NTSTATUS
 AudioIsochronousEngine::StreamSetDataFormat(
     bool          isInput,
     ULONG         deviceIndex,
-    ACXDATAFORMAT dataFormat
+    ACXDATAFORMAT dataFormat,
+    HANDLE        exclusiveProcessId
 )
 {
     NTSTATUS status = STATUS_SUCCESS;
@@ -3452,6 +3454,8 @@ AudioIsochronousEngine::StreamSetDataFormat(
             }
         });
 
+        IF_TRUE_ACTION_JUMP(IsOwnedByAnother(exclusiveProcessId), status = STATUS_DEVICE_BUSY, Exit_BeforeWaitLockRelease);
+
         status = GetCurrentDataFormat(true, inputDataFormatBeforeChange);
         IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
 
@@ -3464,9 +3468,15 @@ AudioIsochronousEngine::StreamSetDataFormat(
 
         IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
 
-        if (!isMatched && (m_asioOwner != nullptr))
+        if (!isMatched && (exclusiveProcessId != nullptr))
         {
-            status = STATUS_NOT_SUPPORTED;
+            // The owner's streams share one clock and one format per direction, so its first stream decides.
+            const ULONG sameDirection = isInput ? m_exclusiveInputStreams : m_exclusiveOutputStreams;
+            const bool  isRateChange = (AcxDataFormatGetSampleRate(dataFormat) != m_audioStreamPropertySet.AudioProperty.SampleRate);
+            if ((sameDirection > 1) || (isRateChange && ((m_exclusiveInputStreams + m_exclusiveOutputStreams) > 1)))
+            {
+                status = STATUS_NOT_SUPPORTED;
+            }
         }
         else if (isMatched)
         {
@@ -3535,6 +3545,9 @@ AudioIsochronousEngine::StreamSetDataFormat(
             StartIsoStream();
         }
         IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
+
+        // An owner's format is temporary. Windows keeps the formats of ordinary audio, which come back afterwards.
+        IF_TRUE_JUMP(exclusiveProcessId != nullptr, Exit_BeforeWaitLockRelease);
 
         if ((m_renderCircuit != nullptr) && outputChanged)
         {
@@ -3638,7 +3651,8 @@ NTSTATUS
 AudioIsochronousEngine::StreamRun(
     bool          isInput,
     ULONG         deviceIndex,
-    ACXDATAFORMAT dataFormat
+    ACXDATAFORMAT dataFormat,
+    HANDLE        exclusiveProcessId
 )
 {
     NTSTATUS status = STATUS_SUCCESS;
@@ -3655,6 +3669,8 @@ AudioIsochronousEngine::StreamRun(
     ULONG desiredBytesPerSampleOut;
     ULONG desiredValidBitsPerSampleOut;
     bool  isMatched = false;
+
+    IF_TRUE_ACTION_JUMP(IsOwnedByAnother(exclusiveProcessId), status = STATUS_DEVICE_BUSY, Exit_BeforeWaitLockRelease);
 
     status = IsCurrentDataFormatLocked(isInput, dataFormat, isMatched, formatType, format, desiredBytesPerSampleIn, desiredValidBitsPerSampleIn, desiredBytesPerSampleOut, desiredValidBitsPerSampleOut);
     IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
@@ -3874,6 +3890,220 @@ StreamGetCapturePacket_Exit:
 
 PAGED_CODE_SEG
 _Use_decl_annotations_
+bool AudioIsochronousEngine::IsOwnedByAnother(
+    HANDLE exclusiveProcessId
+)
+{
+    PAGED_CODE();
+
+    return (m_asioOwner != nullptr) || ((m_exclusiveProcessId != nullptr) && (m_exclusiveProcessId != exclusiveProcessId));
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+void AudioIsochronousEngine::BeginDeviceOwnership()
+{
+    PAGED_CODE();
+
+    m_ordinaryFormat.SampleRate = m_audioStreamPropertySet.AudioProperty.SampleRate;
+    m_ordinaryFormat.SampleFormat = m_audioStreamPropertySet.AudioProperty.CurrentSampleFormat;
+    m_ordinaryFormat.InputBytesPerSample = m_audioStreamPropertySet.InputProperty.BytesPerSample;
+    m_ordinaryFormat.InputValidBitsPerSample = m_audioStreamPropertySet.InputProperty.ValidBitsPerSample;
+    m_ordinaryFormat.OutputBytesPerSample = m_audioStreamPropertySet.OutputProperty.BytesPerSample;
+    m_ordinaryFormat.OutputValidBitsPerSample = m_audioStreamPropertySet.OutputProperty.ValidBitsPerSample;
+
+    if (m_rtPacketObject != nullptr)
+    {
+        m_rtPacketObject->Pause(true, true);
+    }
+
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_MULTICLIENT, "%!FUNC! ordinary audio paused at %u Hz", m_ordinaryFormat.SampleRate);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+void AudioIsochronousEngine::EndDeviceOwnership()
+{
+    NTSTATUS status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if ((m_audioStreamPropertySet.AudioProperty.SampleRate != m_ordinaryFormat.SampleRate) ||
+        (m_audioStreamPropertySet.AudioProperty.CurrentSampleFormat != m_ordinaryFormat.SampleFormat) ||
+        (m_audioStreamPropertySet.InputProperty.BytesPerSample != m_ordinaryFormat.InputBytesPerSample) ||
+        (m_audioStreamPropertySet.InputProperty.ValidBitsPerSample != m_ordinaryFormat.InputValidBitsPerSample) ||
+        (m_audioStreamPropertySet.OutputProperty.BytesPerSample != m_ordinaryFormat.OutputBytesPerSample) ||
+        (m_audioStreamPropertySet.OutputProperty.ValidBitsPerSample != m_ordinaryFormat.OutputValidBitsPerSample))
+    {
+        ULONG formatType = NS_USBAudio0200::FORMAT_TYPE_I;
+        ULONG format = NS_USBAudio0200::PCM;
+
+        status = USBAudioDataFormat::ConvertFormatToSampleFormat(m_ordinaryFormat.SampleFormat, formatType, format);
+        if (NT_SUCCESS(status))
+        {
+            status = ActivateAudioInterfaceWithStreamStopped(m_ordinaryFormat.SampleRate, formatType, format, m_ordinaryFormat.InputBytesPerSample, m_ordinaryFormat.InputValidBitsPerSample, m_ordinaryFormat.OutputBytesPerSample, m_ordinaryFormat.OutputValidBitsPerSample);
+        }
+    }
+
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_MULTICLIENT, "%!FUNC! ordinary audio restored to %u Hz %!STATUS!", m_ordinaryFormat.SampleRate, status);
+
+    if (m_rtPacketObject == nullptr)
+    {
+        return;
+    }
+
+    //
+    // Resume the streams that use the restored format. Others stay silent until they run again with the new one.
+    //
+    AcquireStreamEngineWaitLock();
+    for (ULONG direction = 0; direction < 2; direction++)
+    {
+        const bool       isInput = (direction == 0);
+        CStreamEngine ** streamEngines = isInput ? m_captureStreamEngine : m_renderStreamEngine;
+        const ULONG      numOfDevices = isInput ? m_numOfInputDevices : m_numOfOutputDevices;
+
+        for (ULONG deviceIndex = 0; (streamEngines != nullptr) && (deviceIndex < numOfDevices); deviceIndex++)
+        {
+            if (streamEngines[deviceIndex] == nullptr)
+            {
+                continue;
+            }
+
+            ACXDATAFORMAT dataFormat = streamEngines[deviceIndex]->GetACXDataFormat();
+            ULONG         formatType, format;
+            ULONG         bytesPerSampleIn, validBitsPerSampleIn, bytesPerSampleOut, validBitsPerSampleOut;
+            bool          isMatched = false;
+
+            status = IsCurrentDataFormatLocked(isInput, dataFormat, isMatched, formatType, format, bytesPerSampleIn, validBitsPerSampleIn, bytesPerSampleOut, validBitsPerSampleOut);
+            if (NT_SUCCESS(status) && isMatched && NT_SUCCESS(m_rtPacketObject->SetDataFormat(isInput, dataFormat)))
+            {
+                m_rtPacketObject->Resume(isInput, deviceIndex);
+            }
+        }
+    }
+    ReleaseStreamEngineWaitLock();
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS
+AudioIsochronousEngine::StreamAcquireAccess(
+    bool     isInput,
+    HANDLE   creatorProcessId,
+    HANDLE & exclusiveProcessId
+)
+{
+    NTSTATUS     status = STATUS_SUCCESS;
+    const HANDLE processId = PsGetCurrentProcessId();
+    const bool   isExclusive = (processId != creatorProcessId) && (PsGetCurrentProcess() != PsInitialSystemProcess);
+
+    PAGED_CODE();
+
+    exclusiveProcessId = nullptr;
+
+    AcquireStreamWaitLock();
+
+    if (IsOwnedByAnother(isExclusive ? processId : nullptr))
+    {
+        status = STATUS_DEVICE_BUSY;
+    }
+    else if (isExclusive)
+    {
+        if (m_exclusiveProcessId == nullptr)
+        {
+            BeginDeviceOwnership();
+            m_exclusiveProcessId = processId;
+        }
+        isInput ? m_exclusiveInputStreams++ : m_exclusiveOutputStreams++;
+        exclusiveProcessId = processId;
+    }
+
+    ReleaseStreamWaitLock();
+
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_MULTICLIENT, "%!FUNC! process %p, creator %p, exclusive %!bool!, %!STATUS!", processId, creatorProcessId, isExclusive, status);
+
+    return status;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+void AudioIsochronousEngine::StreamReleaseAccess(
+    bool     isInput,
+    HANDLE & exclusiveProcessId
+)
+{
+    PAGED_CODE();
+
+    if (exclusiveProcessId == nullptr)
+    {
+        return;
+    }
+
+    AcquireStreamWaitLock();
+
+    isInput ? m_exclusiveInputStreams-- : m_exclusiveOutputStreams--;
+    if ((m_exclusiveInputStreams == 0) && (m_exclusiveOutputStreams == 0))
+    {
+        m_exclusiveProcessId = nullptr;
+        EndDeviceOwnership();
+    }
+    exclusiveProcessId = nullptr;
+
+    ReleaseStreamWaitLock();
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS
+AudioIsochronousEngine::SetDefaultSampleRate(
+    ULONG sampleRate
+)
+{
+    PAGED_CODE();
+
+    AcquireStreamWaitLock();
+
+    NTSTATUS status = SaveSampleRateToRegistry(m_deviceContext->Device, sampleRate);
+    bool     changeNow = false;
+    if (NT_SUCCESS(status))
+    {
+        m_defaultSampleRate = sampleRate;
+        if (IsOwnedByAnother(nullptr))
+        {
+            // The owner keeps its rate. The new default applies when it releases the device.
+            m_ordinaryFormat.SampleRate = sampleRate;
+        }
+        else
+        {
+            changeNow = (m_audioStreamPropertySet.AudioProperty.SampleRate != sampleRate);
+        }
+    }
+
+    ReleaseStreamWaitLock();
+
+    return changeNow ? ChangeSampleRate(sampleRate) : status;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+void AudioIsochronousEngine::GetSharingState(
+    UAC_SHARING_STATE & sharingState
+)
+{
+    PAGED_CODE();
+
+    AcquireStreamWaitLock();
+
+    sharingState.DefaultSampleRate = m_defaultSampleRate;
+    sharingState.CurrentSampleRate = m_audioStreamPropertySet.AudioProperty.SampleRate;
+    sharingState.Owner = (m_asioOwner != nullptr) ? UACDeviceOwner::Asio : ((m_exclusiveProcessId != nullptr) ? UACDeviceOwner::Exclusive : UACDeviceOwner::None);
+    sharingState.OwnerProcessId = HandleToULong((m_asioOwner != nullptr) ? m_asioProcessId : m_exclusiveProcessId);
+
+    ReleaseStreamWaitLock();
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
 bool AudioIsochronousEngine::HasAsioOwnership()
 {
     bool hasAsioOwnership = false;
@@ -4053,7 +4283,11 @@ NTSTATUS AudioIsochronousEngine::SetSampleFormat(
 
     AcquireStreamWaitLock();
 
-    if ((toULong(sampleFormat) >= toULong(UACSampleFormat::UAC_SAMPLE_FORMAT_LAST_ENTRY)) ||
+    if (m_exclusiveProcessId != nullptr)
+    {
+        status = STATUS_DEVICE_BUSY;
+    }
+    else if ((toULong(sampleFormat) >= toULong(UACSampleFormat::UAC_SAMPLE_FORMAT_LAST_ENTRY)) ||
         ((m_audioStreamPropertySet.AudioProperty.SupportedSampleFormats & (1UL << toULong(sampleFormat))) == 0))
     {
         status = STATUS_INVALID_PARAMETER;
@@ -4096,6 +4330,11 @@ NTSTATUS AudioIsochronousEngine::ChangeSampleRate(
     PAGED_CODE();
 
     AcquireStreamWaitLock();
+    if (m_exclusiveProcessId != nullptr)
+    {
+        ReleaseStreamWaitLock();
+        return STATUS_DEVICE_BUSY;
+    }
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_MULTICLIENT, " - start counter asio %ld, start counter acx audio %ld, start counter iso stream %ld", m_startCounterAsio, m_startCounterWdmAudio, m_startCounterIsoStream);
     if (m_streamObject != nullptr)
     {
@@ -4162,6 +4401,9 @@ NTSTATUS AudioIsochronousEngine::ChangeSampleRate(
 
     IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
 
+    // The rate an ASIO application chooses is temporary, so Windows keeps the formats of ordinary audio.
+    IF_TRUE_JUMP(m_asioOwner != nullptr, Exit_BeforeWaitLockRelease);
+
     if (m_usbAudioStreamInterfaceGroup->HasOutputIsochronousInterface() && (outputDataFormatBeforeChange != nullptr))
     {
         status = GetCurrentDataFormat(false, outputDataFormatAfterChange);
@@ -4193,75 +4435,39 @@ NTSTATUS AudioIsochronousEngine::GetAsioOwnership(
 {
     NTSTATUS      status = STATUS_SUCCESS;
     LARGE_INTEGER systemTime = {0};
+    bool          ownershipBegun = false;
 
     PAGED_CODE();
 
     KeQuerySystemTime(&systemTime);
 
     AcquireStreamWaitLock();
-    if (m_asioOwner != nullptr || systemTime.QuadPart < m_deviceContext->ResetEnableTime.QuadPart) //
+    if (IsOwnedByAnother(nullptr) || systemTime.QuadPart < m_deviceContext->ResetEnableTime.QuadPart) //
     {
         status = STATUS_ACCESS_DENIED;
     }
     else
     {
-        ULONG         inputBytesPerSample = 0;
-        ULONG         inputValidBitsPerSample = 0;
-        ULONG         outputBytesPerSample = 0;
-        ULONG         outputValidBitsPerSample = 0;
-        ULONG         desiredFormatType = NS_USBAudio0200::FORMAT_TYPE_I;
-        ULONG         desiredFormat = NS_USBAudio0200::PCM;
-        ACXDATAFORMAT inputDataFormatBeforeChange = nullptr;
-        ACXDATAFORMAT outputDataFormatBeforeChange = nullptr;
-        ACXDATAFORMAT inputDataFormatAfterChange = nullptr;
-        ACXDATAFORMAT outputDataFormatAfterChange = nullptr;
+        ULONG inputBytesPerSample = 0;
+        ULONG inputValidBitsPerSample = 0;
+        ULONG outputBytesPerSample = 0;
+        ULONG outputValidBitsPerSample = 0;
+        ULONG desiredFormatType = NS_USBAudio0200::FORMAT_TYPE_I;
+        ULONG desiredFormat = NS_USBAudio0200::PCM;
 
-        auto deleteDataFormatsScope = wil::scope_exit([&]() {
-            ACXDATAFORMAT * dataFormats[] = {
-                &inputDataFormatBeforeChange,
-                &outputDataFormatBeforeChange,
-                &inputDataFormatAfterChange,
-                &outputDataFormatAfterChange,
-            };
+        IF_TRUE_ACTION_JUMP(fileObject == nullptr, status = STATUS_INVALID_DEVICE_REQUEST, Exit_BeforeWaitLockRelease);
+        IF_TRUE_ACTION_JUMP(!m_deviceContext->UsbAudioConfiguration->IsEnableASIO(), status = STATUS_INVALID_DEVICE_REQUEST, Exit_BeforeWaitLockRelease);
 
-            for (ACXDATAFORMAT * dataFormat : dataFormats)
-            {
-                if (*dataFormat != nullptr)
-                {
-                    WdfObjectDelete(*dataFormat);
-                    *dataFormat = nullptr;
-                }
-            }
-        });
-
-        if (m_usbAudioStreamInterfaceGroup->HasInputIsochronousInterface())
-        {
-            status = GetCurrentDataFormat(true, inputDataFormatBeforeChange);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-        }
-        if (m_usbAudioStreamInterfaceGroup->HasOutputIsochronousInterface())
-        {
-            status = GetCurrentDataFormat(false, outputDataFormatBeforeChange);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-        }
         status = USBAudioDataFormat::ConvertFormatToSampleFormat(m_audioStreamPropertySet.AudioProperty.CurrentSampleFormat, desiredFormatType, desiredFormat);
         IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
 
-        if (!m_deviceContext->UsbAudioConfiguration->IsEnableASIO())
-        {
-            status = STATUS_INVALID_DEVICE_REQUEST;
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-        }
-
         if (m_audioStreamPropertySet.AudioProperty.SupportedSampleFormats & (1UL << toULong(UACSampleFormat::UAC_SAMPLE_FORMAT_IEEE_FLOAT)))
         {
-            m_audioStreamPropertySet.SampleFormatBackup = m_audioStreamPropertySet.AudioProperty.CurrentSampleFormat;
             desiredFormatType = NS_USBAudio0200::FORMAT_TYPE_I;
             desiredFormat = NS_USBAudio0200::IEEE_FLOAT;
         }
         else if (m_audioStreamPropertySet.AudioProperty.SupportedSampleFormats & (1UL << toULong(UACSampleFormat::UAC_SAMPLE_FORMAT_PCM)))
         {
-            m_audioStreamPropertySet.SampleFormatBackup = m_audioStreamPropertySet.AudioProperty.CurrentSampleFormat;
             desiredFormatType = NS_USBAudio0200::FORMAT_TYPE_I;
             desiredFormat = NS_USBAudio0200::PCM;
         }
@@ -4276,45 +4482,31 @@ NTSTATUS AudioIsochronousEngine::GetAsioOwnership(
             status = m_usbAudioStreamInterfaceGroup->GetMaxSupportedValidBitsPerSample(false, desiredFormatType, desiredFormat, outputBytesPerSample, outputValidBitsPerSample);
             IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
         }
+
+        BeginDeviceOwnership();
+        ownershipBegun = true;
+
         //
         // When using ASIO, the maximum bit depth is used independently for input and output.
+        // Windows isn't told about it, because the format of ordinary audio is restored afterwards.
         //
         status = ActivateAudioInterfaceWithStreamStopped(m_audioStreamPropertySet.AudioProperty.SampleRate, desiredFormatType, desiredFormat, inputBytesPerSample, inputValidBitsPerSample, outputBytesPerSample, outputValidBitsPerSample);
         IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
 
-        if (fileObject != nullptr)
-        {
-            m_asioOwner = fileObject;
+        m_asioOwner = fileObject;
+        m_asioProcessId = PsGetCurrentProcessId();
 
-            PFILE_CONTEXT fileContext = GetFileContext(fileObject);
-            if (fileContext != nullptr)
-            {
-                fileContext->DeviceContext = m_deviceContext;
-            }
-            status = STATUS_SUCCESS;
-        }
-        else
+        PFILE_CONTEXT fileContext = GetFileContext(fileObject);
+        if (fileContext != nullptr)
         {
-            status = STATUS_INVALID_DEVICE_REQUEST;
-        }
-        if (m_usbAudioStreamInterfaceGroup->HasOutputIsochronousInterface() && (outputDataFormatBeforeChange != nullptr))
-        {
-            status = GetCurrentDataFormat(false, outputDataFormatAfterChange);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-
-            status = NotifyAllPinsDataFormatChange(false, outputDataFormatBeforeChange, outputDataFormatAfterChange);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-        }
-        if (m_usbAudioStreamInterfaceGroup->HasInputIsochronousInterface() && (inputDataFormatBeforeChange != nullptr))
-        {
-            status = GetCurrentDataFormat(true, inputDataFormatAfterChange);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-
-            status = NotifyAllPinsDataFormatChange(true, inputDataFormatBeforeChange, inputDataFormatAfterChange);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
+            fileContext->DeviceContext = m_deviceContext;
         }
     }
 Exit_BeforeWaitLockRelease:
+    if (!NT_SUCCESS(status) && ownershipBegun)
+    {
+        EndDeviceOwnership();
+    }
     ReleaseStreamWaitLock();
     return status;
 }
@@ -4539,17 +4731,11 @@ NTSTATUS AudioIsochronousEngine::ReleaseAsioOwnership(
     //
     if (m_asioOwner != nullptr)
     {
-        if (m_asioOwner == fileObject)
-        {
-            TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, "clear asio owner");
-            m_asioOwner = nullptr;
-            status = STATUS_SUCCESS;
-        }
-        else
-        {
-            status = STATUS_ACCESS_DENIED;
-        }
-        IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
+        IF_TRUE_ACTION_JUMP(m_asioOwner != fileObject, status = STATUS_ACCESS_DENIED, Exit_BeforeWaitLockRelease);
+
+        TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, "clear asio owner");
+        m_asioOwner = nullptr;
+        m_asioProcessId = nullptr;
 
         //
         // FileCleanup only cleans up for the current owner, so the ASIO stream and buffers must be released here.
@@ -4557,82 +4743,7 @@ NTSTATUS AudioIsochronousEngine::ReleaseAsioOwnership(
         //
         ReleaseAsioResources();
 
-        //
-        // Ownership is released before restoring the audio interface state. Subsequent restoration failures do not transfer ownership back to the previous file object.
-        //
-        if ((m_audioStreamPropertySet.AudioProperty.SupportedSampleFormats & (1UL << toULong(UACSampleFormat::UAC_SAMPLE_FORMAT_IEEE_FLOAT))) && (m_audioStreamPropertySet.SampleFormatBackup != m_audioStreamPropertySet.AudioProperty.CurrentSampleFormat))
-        {
-            ULONG         desiredFormatType = NS_USBAudio0200::FORMAT_TYPE_I;
-            ULONG         desiredFormat = NS_USBAudio0200::PCM;
-            ULONG         inputBytesPerSample = 0;
-            ULONG         inputValidBitsPerSample = 0;
-            ULONG         outputBytesPerSample = 0;
-            ULONG         outputValidBitsPerSample = 0;
-            ACXDATAFORMAT inputDataFormatBeforeChange = nullptr;
-            ACXDATAFORMAT outputDataFormatBeforeChange = nullptr;
-            ACXDATAFORMAT inputDataFormatAfterChange = nullptr;
-            ACXDATAFORMAT outputDataFormatAfterChange = nullptr;
-
-            auto deleteDataFormatsScope = wil::scope_exit([&]() {
-                ACXDATAFORMAT * dataFormats[] = {
-                    &inputDataFormatBeforeChange,
-                    &outputDataFormatBeforeChange,
-                    &inputDataFormatAfterChange,
-                    &outputDataFormatAfterChange,
-                };
-
-                for (ACXDATAFORMAT * dataFormat : dataFormats)
-                {
-                    if (*dataFormat != nullptr)
-                    {
-                        WdfObjectDelete(*dataFormat);
-                        *dataFormat = nullptr;
-                    }
-                }
-            });
-            if (m_usbAudioStreamInterfaceGroup->HasInputIsochronousInterface())
-            {
-                status = GetCurrentDataFormat(true, inputDataFormatBeforeChange);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-            }
-            if (m_usbAudioStreamInterfaceGroup->HasOutputIsochronousInterface())
-            {
-                status = GetCurrentDataFormat(false, outputDataFormatBeforeChange);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-            }
-            status = USBAudioDataFormat::ConvertFormatToSampleFormat(m_audioStreamPropertySet.SampleFormatBackup, desiredFormatType, desiredFormat);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-
-            if (m_usbAudioStreamInterfaceGroup->HasInputIsochronousInterface())
-            {
-                status = m_usbAudioStreamInterfaceGroup->GetMaxSupportedValidBitsPerSample(true, desiredFormatType, desiredFormat, inputBytesPerSample, inputValidBitsPerSample);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-            }
-            if (m_usbAudioStreamInterfaceGroup->HasOutputIsochronousInterface())
-            {
-                status = m_usbAudioStreamInterfaceGroup->GetMaxSupportedValidBitsPerSample(false, desiredFormatType, desiredFormat, outputBytesPerSample, outputValidBitsPerSample);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-            }
-            status = ActivateAudioInterfaceWithStreamStopped(m_audioStreamPropertySet.AudioProperty.SampleRate, desiredFormatType, desiredFormat, inputBytesPerSample, inputValidBitsPerSample, outputBytesPerSample, outputValidBitsPerSample);
-            IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-
-            if (m_usbAudioStreamInterfaceGroup->HasOutputIsochronousInterface() && (outputDataFormatBeforeChange != nullptr))
-            {
-                status = GetCurrentDataFormat(false, outputDataFormatAfterChange);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-
-                status = NotifyAllPinsDataFormatChange(false, outputDataFormatBeforeChange, outputDataFormatAfterChange);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-            }
-            if (m_usbAudioStreamInterfaceGroup->HasInputIsochronousInterface() && (inputDataFormatBeforeChange != nullptr))
-            {
-                status = GetCurrentDataFormat(true, inputDataFormatAfterChange);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-
-                status = NotifyAllPinsDataFormatChange(true, inputDataFormatBeforeChange, inputDataFormatAfterChange);
-                IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
-            }
-        }
+        EndDeviceOwnership();
     }
 
 Exit_BeforeWaitLockRelease:
@@ -4686,6 +4797,9 @@ NTSTATUS AudioIsochronousEngine::SetBufferPeriod(
         }
         IF_TRUE_ACTION_JUMP(!isSupportedPeriod, status = STATUS_INVALID_PARAMETER;, Exit_BeforeWaitLockRelease);
 
+        // Changing it restarts the stream, which an exclusive mode application would hear.
+        IF_TRUE_ACTION_JUMP(m_exclusiveProcessId != nullptr, status = STATUS_DEVICE_BUSY;, Exit_BeforeWaitLockRelease);
+
         TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_MULTICLIENT, " - start counter asio %ld, start counter acx audio %ld, start counter iso stream %ld", m_startCounterAsio, m_startCounterWdmAudio, m_startCounterIsoStream);
         if ((m_startCounterAsio != 0) || (m_startCounterWdmAudio != 0))
         {
@@ -4718,6 +4832,9 @@ NTSTATUS AudioIsochronousEngine::SetBufferPeriod(
             }
         }
         TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_MULTICLIENT, " - start counter asio %ld, start counter acx audio %ld, start counter iso stream %ld", m_startCounterAsio, m_startCounterWdmAudio, m_startCounterIsoStream);
+
+        // Save it now. The save on removal doesn't happen when Windows shuts down.
+        SaveInternalParametersToDeviceRegistry();
 
         status = STATUS_SUCCESS;
     }
@@ -4883,6 +5000,9 @@ NTSTATUS AudioIsochronousEngine::FileCleanup(
 
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, "clear asio owner");
         m_asioOwner = nullptr;
+        m_asioProcessId = nullptr;
+
+        EndDeviceOwnership();
     }
     ReleaseStreamWaitLock();
 
@@ -5700,7 +5820,8 @@ void AudioIsochronousEngine::CleanupBeforeDestroy()
     {
         SaveInternalParametersToDeviceRegistry();
 
-        SaveSampleRateToRegistry(m_deviceContext->Device, m_audioStreamPropertySet.AudioProperty.SampleRate);
+        // Not the current rate, which may be one that an exclusive mode or ASIO application chose.
+        SaveSampleRateToRegistry(m_deviceContext->Device, m_defaultSampleRate);
     }
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit");

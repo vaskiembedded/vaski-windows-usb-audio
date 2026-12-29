@@ -762,35 +762,9 @@ Return Value:
     pinContext = GetCodecPinContext(Pin);
     ASSERT(pinContext != nullptr);
 
-    if (circuitContext->AudioIsochronousEngine->HasAsioOwnership())
-    {
-        ACXDATAFORMAT dataFormat = nullptr;
-        ACXDATAFORMAT stereoDataFormat = nullptr;
-        auto          hasAsioOwnershipScope = wil::scope_exit([&]() {
-            if (stereoDataFormat != nullptr)
-            {
-                WdfObjectDelete(stereoDataFormat);
-                stereoDataFormat = nullptr;
-            }
-            if (dataFormat != nullptr)
-            {
-                WdfObjectDelete(dataFormat);
-                dataFormat = nullptr;
-            }
-        });
-
-        status = circuitContext->AudioIsochronousEngine->GetCurrentDataFormat(true, dataFormat);
-        RETURN_NTSTATUS_IF_FAILED(status);
-
-        RETURN_NTSTATUS_IF_FAILED(SplitAcxDataFormatByDeviceChannels(Device, Circuit, pinContext->NumOfChannelsPerDevice, stereoDataFormat, dataFormat));
-
-        if (!AcxDataFormatIsEqual(stereoDataFormat, selectedDataFormat))
-        {
-            status = STATUS_NOT_SUPPORTED;
-            TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_CIRCUIT, "%!FUNC! Exit %!STATUS!", status);
-            return status;
-        }
-    }
+    // An ASIO application has the whole device to itself. A stream of an exclusive mode application can't be told
+    // apart from ordinary audio yet, so that check follows when its buffers are allocated.
+    RETURN_NTSTATUS_IF_TRUE(circuitContext->AudioIsochronousEngine->HasAsioOwnership(), STATUS_DEVICE_BUSY);
 
     //
     // Init streaming callbacks.
