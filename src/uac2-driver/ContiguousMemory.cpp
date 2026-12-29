@@ -146,7 +146,9 @@ ContiguousMemory::Allocate(
 
         for (ULONG index = 0; index < c_maxIrpNumber; ++index)
         {
-            m_contiguousMemory[direction][index] = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(m_contiguousMemorySize[direction], lowestAcceptableAddress, highestAcceptableAddress, boundaryAddressMultiple, MmNonCached);
+            // Cached: the mixing thread reads and writes these buffers sample by sample, and uncached access is too slow
+            // for devices with many channels. The USB stack maps the MDL for DMA and keeps it coherent.
+            m_contiguousMemory[direction][index] = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(m_contiguousMemorySize[direction], lowestAcceptableAddress, highestAcceptableAddress, boundaryAddressMultiple, MmCached);
             if (m_contiguousMemory[direction][index] == nullptr)
             {
                 return STATUS_INSUFFICIENT_RESOURCES;
