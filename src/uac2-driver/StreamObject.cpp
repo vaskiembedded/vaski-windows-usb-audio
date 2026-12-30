@@ -1765,7 +1765,8 @@ void StreamObject::RecordTiming(
     LONGLONG                  timeUs
 )
 {
-    const LONG time = (LONG)max((LONGLONG)MINLONG, min((LONGLONG)MAXLONG, timeUs));
+    // MINLONG is an unsigned constant, so it can't be the lower limit here.
+    const LONG  time = (LONG)max(0LL - MAXLONG, min((LONGLONG)MAXLONG, timeUs));
     const ULONG bucket = (time < 0) ? 0 : min((ULONG)time / UAC_TIMING_BUCKET_US, UAC_TIMING_BUCKETS - 1);
     KIRQL      oldIrql;
 
