@@ -4,15 +4,15 @@
 #include <windows.h>
 #include "resource.h"
 
-// The project file says in which folders these files are.
-IDR_DRIVER_INF       RCDATA "USBAudio2-ACX.inf"
-IDR_DRIVER_SYS       RCDATA "USBAudio2-ACX.sys"
-IDR_DRIVER_CAT       RCDATA "USBAudio2-ACX.cat"
+// The project file says where these files come from.
+IDR_DRIVER_INF       RCDATA "VaskiUSBAudio.inf"
+IDR_DRIVER_SYS       RCDATA "VaskiUSBAudio.sys"
+IDR_DRIVER_CAT       RCDATA "VaskiUSBAudio.cat"
 IDR_ASIO_DLL         RCDATA "VaskiUSBAsio.dll"
 IDR_SETTINGS_PROGRAM RCDATA "VaskiUSBAsioControlPanel.exe"
 IDR_LICENSE          RCDATA "LICENSE"
 #ifdef TEST_SIGNED_DRIVER
-IDR_TEST_CERTIFICATE RCDATA "USBAudio2-ACX.cer"
+IDR_TEST_CERTIFICATE RCDATA "VaskiUSBAudio.cer"
 #endif
 
 VS_VERSION_INFO VERSIONINFO

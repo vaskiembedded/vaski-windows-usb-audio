@@ -22,7 +22,7 @@
     <None Include="packages.config" />
   </ItemGroup>
   <ItemGroup>
-    <Inf Include="USBAudio2-ACX.inf">
+    <Inf Include="VaskiUSBAudio.inf">
       <Filter>Driver Files</Filter>
     </Inf>
   </ItemGroup>
@@ -178,7 +178,7 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="USBAudioAcxDriver.rc">
+    <ResourceCompile Include="VaskiUSBAudioDriver.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
   </ItemGroup>

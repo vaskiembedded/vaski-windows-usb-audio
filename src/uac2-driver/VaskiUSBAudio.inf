@@ -6,7 +6,7 @@
 ; Further information: https://aka.ms/asio
 ; ============================================================================
 ;
-; USBAudio2-ACX.inf
+; VaskiUSBAudio.inf
 ;
 
 [Version]
@@ -14,7 +14,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%ManufacturerName%
-CatalogFile=USBAudio2-ACX.cat
+CatalogFile=VaskiUSBAudio.cat
 DriverVer=12/30/2026,0.1.0.17
 PnpLockDown=1
 
@@ -25,7 +25,7 @@ DefaultDestDir = 13
 1 = %DiskName%,,,""
 
 [SourceDisksFiles]
-USBAudio2-ACX.sys  = 1,,
+VaskiUSBAudio.sys  = 1,,
 
 ;*****************************************
 ; Install Section
@@ -37,54 +37,54 @@ USBAudio2-ACX.sys  = 1,,
 [Standard.NT$ARCH$.10.0...19041]
 ; The names here are the ones that Windows and the settings program show. Add a line for each new device.
 ; They are for the USB Audio 2.0 function only.
-%RodecMXModular.DeviceDesc%=USBAudio2-ACX_Device, USB\VID_AA54&PID_7F0B&MI_01
-%RodecOne.DeviceDesc%=USBAudio2-ACX_Device, USB\VID_AA54&PID_7F8C&MI_01
+%RodecMXModular.DeviceDesc%=VaskiUSBAudio_Device, USB\VID_AA54&PID_7F0B&MI_01
+%RodecOne.DeviceDesc%=VaskiUSBAudio_Device, USB\VID_AA54&PID_7F8C&MI_01
 
 
-[USBAudio2-ACX_Device.NT]
+[VaskiUSBAudio_Device.NT]
 CopyFiles=File_Copy
 
 [File_Copy]
-USBAudio2-ACX.sys
+VaskiUSBAudio.sys
 
-[USBAudio2-ACX_Device.NT.HW]
-AddReg=USBAudio2-ACX_AddReg
+[VaskiUSBAudio_Device.NT.HW]
+AddReg=VaskiUSBAudio_AddReg
 
-[USBAudio2-ACX_AddReg]
+[VaskiUSBAudio_AddReg]
 ; By default, USBDevice class uses iProduct descriptor to name the device
-; Uncomment for this device to use %USBAudio2-ACX.DeviceDesc%
-;HKR,,FriendlyName,,%USBAudio2-ACX.DeviceDesc%
+; Uncomment for this device to use %VaskiUSBAudio.DeviceDesc%
+;HKR,,FriendlyName,,%VaskiUSBAudio.DeviceDesc%
 ; Idle power-down (USB selective suspend) is off by default, as with the in-box
 ; USB Audio 2.0 class driver. Some devices drop off the bus when they resume.
 ; Users can turn it on under Power Management in Device Manager.
 HKR,WDF,WdfDefaultIdleInWorkingState,0x00010001,0
 
 ;-------------- Service installation
-[USBAudio2-ACX_Device.NT.Services]
-AddService = USBAudio2-ACX,%SPSVCINST_ASSOCSERVICE%, USBAudio2-ACX_Service_Inst
+[VaskiUSBAudio_Device.NT.Services]
+AddService = VaskiUSBAudio,%SPSVCINST_ASSOCSERVICE%, VaskiUSBAudio_Service_Inst
 
-; -------------- USBAudio2-ACX driver install sections
-[USBAudio2-ACX_Service_Inst]
-DisplayName    = %USBAudio2-ACX.SVCDESC%
+; -------------- VaskiUSBAudio driver install sections
+[VaskiUSBAudio_Service_Inst]
+DisplayName    = %VaskiUSBAudio.SVCDESC%
 ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
 StartType      = 3               ; SERVICE_DEMAND_START
 ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
-ServiceBinary  = %13%\USBAudio2-ACX.sys
+ServiceBinary  = %13%\VaskiUSBAudio.sys
 
-[USBAudio2-ACX_Device.NT.Wdf]
-KmdfService =  USBAudio2-ACX, USBAudio2-ACX_wdfsect
+[VaskiUSBAudio_Device.NT.Wdf]
+KmdfService =  VaskiUSBAudio, VaskiUSBAudio_wdfsect
 
-[USBAudio2-ACX_wdfsect]
+[VaskiUSBAudio_wdfsect]
 KmdfLibraryVersion = $KMDFVERSION$
 
 ;
 ; render interfaces: speaker
 ;
-[USBAudio2-ACX_Device.I.RenderDevice]
-AddReg=USBAudio2-ACX_Device.I.RenderDevice.AddReg
-[USBAudio2-ACX_Device.I.RenderDevice.AddReg]
+[VaskiUSBAudio_Device.I.RenderDevice]
+AddReg=VaskiUSBAudio_Device.I.RenderDevice.AddReg
+[VaskiUSBAudio_Device.I.RenderDevice.AddReg]
 HKR,,CLSID,,%Proxy.CLSID%
-HKR,,FriendlyName,,%USBAudio2-ACX_Device.RenderDevice.szPname%
+HKR,,FriendlyName,,%VaskiUSBAudio_Device.RenderDevice.szPname%
 ; The following lines opt-in to pull mode.
 HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
 HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
@@ -92,11 +92,11 @@ HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
 ;
 ; capture interfaces: microphone
 ;
-[USBAudio2-ACX_Device.I.CaptureDevice]
-AddReg=USBAudio2-ACX_Device.I.CaptureDevice.AddReg
-[USBAudio2-ACX_Device.I.CaptureDevice.AddReg]
+[VaskiUSBAudio_Device.I.CaptureDevice]
+AddReg=VaskiUSBAudio_Device.I.CaptureDevice.AddReg
+[VaskiUSBAudio_Device.I.CaptureDevice.AddReg]
 HKR,,CLSID,,%Proxy.CLSID%
-HKR,,FriendlyName,,%USBAudio2-ACX_Device.CaptureDevice.szPname%
+HKR,,FriendlyName,,%VaskiUSBAudio_Device.CaptureDevice.szPname%
 ; The following lines opt-in to pull mode.
 HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
 HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
@@ -104,16 +104,16 @@ HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
 ;
 ; PnP add interface directives for static enumerated audio endpoints.
 ;
-[USBAudio2-ACX_Device.NT.Interfaces]
+[VaskiUSBAudio_Device.NT.Interfaces]
 ; Interfaces for render endpoint.
-AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_RenderDevice000%,  USBAudio2-ACX_Device.I.RenderDevice
-AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_RenderDevice000%,  USBAudio2-ACX_Device.I.RenderDevice
-AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_RenderDevice000%,  USBAudio2-ACX_Device.I.RenderDevice
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_RenderDevice000%,  VaskiUSBAudio_Device.I.RenderDevice
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_RenderDevice000%,  VaskiUSBAudio_Device.I.RenderDevice
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_RenderDevice000%,  VaskiUSBAudio_Device.I.RenderDevice
 
 ; Interfaces for capture endpoint
-AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_CaptureDevice000%, USBAudio2-ACX_Device.I.CaptureDevice
-AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_CaptureDevice000%, USBAudio2-ACX_Device.I.CaptureDevice
-AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_CaptureDevice000%, USBAudio2-ACX_Device.I.CaptureDevice
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_CaptureDevice000%, VaskiUSBAudio_Device.I.CaptureDevice
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_CaptureDevice000%, VaskiUSBAudio_Device.I.CaptureDevice
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_CaptureDevice000%, VaskiUSBAudio_Device.I.CaptureDevice
 
 
 [Strings]
@@ -143,11 +143,11 @@ PKEY_AudioEndpoint_Default_VolumeInDb        = "{1DA5D803-D492-4EDD-8C23-E0C0FFE
 ;
 ManufacturerName="Vaski"
 DiskName = "Vaski USB Audio Installation Disk"
-USBAudio2-ACX.DeviceDesc = "Vaski USB Audio"
+VaskiUSBAudio.DeviceDesc = "Vaski USB Audio"
 RodecMXModular.DeviceDesc = "Rodec MX Modular"
 RodecOne.DeviceDesc = "Rodec One"
-USBAudio2-ACX.SVCDESC = "Vaski USB Audio"
+VaskiUSBAudio.SVCDESC = "Vaski USB Audio"
 
 ;; Friendly names
-USBAudio2-ACX_Device.RenderDevice.szPname="Vaski USB Audio Output"
-USBAudio2-ACX_Device.CaptureDevice.szPname="Vaski USB Audio Input"
+VaskiUSBAudio_Device.RenderDevice.szPname="Vaski USB Audio Output"
+VaskiUSBAudio_Device.CaptureDevice.szPname="Vaski USB Audio Input"

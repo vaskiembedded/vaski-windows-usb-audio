@@ -94,7 +94,7 @@ DEFINE_GUID(SYSTEM_CONTAINER_GUID, 0xa11c91bc, 0x6c56, 0x44a4, 0x83, 0x2d, 0x40,
 // {99A15CBB-8ECF-4ED5-A3A1-D29926A1E03E}
 DEFINE_GUID(DEVICE_CONTAINER_GUID, 0x99a15cbb, 0x8ecf, 0x4ed5, 0xa3, 0xa1, 0xd2, 0x99, 0x26, 0xa1, 0xe0, 0x3e);
 
-// USBAudio2-ACX driver tag:
+// VaskiUSBAudio driver tag:
 #define DRIVER_TAG         (ULONG)'DaAU'
 #define DRIVER_POOL_TAG    (ULONG)'PaAU'
 

@@ -57,7 +57,7 @@ static constexpr double c_TwoRaisedTo32Reciprocal = 1. / c_TwoRaisedTo32;
 #define DRIVER_NAME_8b "Vaski USB ASIO"
 #define DRIVER_NAME _T(DRIVER_NAME_8b)
 
-static const WCHAR * c_ServiceName = L"USBAudio2-ACX";
+static const WCHAR * c_ServiceName = L"VaskiUSBAudio";
 static const WCHAR * c_ReferenceName = L"RenderDevice";
 
 #define DSD_ZERO_BYTE 0x96

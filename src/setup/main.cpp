@@ -62,7 +62,7 @@ namespace
 constexpr wchar_t c_Title[] = L"Vaski USB Audio setup";
 constexpr wchar_t c_ProductName[] = L"Vaski USB Audio";
 constexpr wchar_t c_Company[] = L"Vaski";
-constexpr wchar_t c_DriverInf[] = L"USBAudio2-ACX.inf";
+constexpr wchar_t c_DriverInf[] = L"VaskiUSBAudio.inf";
 constexpr wchar_t c_AsioDll[] = L"VaskiUSBAsio.dll";
 constexpr wchar_t c_SettingsProgram[] = L"VaskiUSBAsioControlPanel.exe";
 constexpr wchar_t c_SetupProgram[] = L"VaskiUSBAudioSetup.exe";
@@ -79,13 +79,19 @@ struct InstalledFile
 
 // The path is relative to the install folder.
 constexpr InstalledFile c_Files[] = {
-    {IDR_DRIVER_INF, L"Driver\\USBAudio2-ACX.inf"},
-    {IDR_DRIVER_SYS, L"Driver\\USBAudio2-ACX.sys"},
-    {IDR_DRIVER_CAT, L"Driver\\USBAudio2-ACX.cat"},
+    {IDR_DRIVER_INF, L"Driver\\VaskiUSBAudio.inf"},
+    {IDR_DRIVER_SYS, L"Driver\\VaskiUSBAudio.sys"},
+    {IDR_DRIVER_CAT, L"Driver\\VaskiUSBAudio.cat"},
     {IDR_ASIO_DLL, c_AsioDll},
     {IDR_SETTINGS_PROGRAM, c_SettingsProgram},
     {IDR_LICENSE, L"LICENSE.txt"}
 };
+
+// Up to version 0.1.0.16, the driver had the names of Microsoft's driver. The setup replaces it and keeps its settings.
+constexpr wchar_t         c_OldDriverInf[] = L"USBAudio2-ACX.inf";
+constexpr const wchar_t * c_OldFiles[] = {L"Driver\\USBAudio2-ACX.inf", L"Driver\\USBAudio2-ACX.sys", L"Driver\\USBAudio2-ACX.cat"};
+constexpr wchar_t         c_OldServiceKey[] = L"SYSTEM\\CurrentControlSet\\Services\\USBAudio2-ACX";
+constexpr wchar_t         c_ServiceKey[] = L"SYSTEM\\CurrentControlSet\\Services\\VaskiUSBAudio";
 
 // A problem that stops the setup. The text is for the user.
 struct SetupError
@@ -501,6 +507,73 @@ HRESULT CallAsioDll(const std::wstring & folder, const char * function)
 // Driver
 // ---------------------------------------------------------------------------------------------------------------------
 
+// Every version of this driver that Windows has, newest first
+std::vector<driverstore::DriverPackage> FindOwnPackages()
+{
+    auto packages = driverstore::FindDriverPackages(c_DriverInf, c_Company);
+    for (auto & package : driverstore::FindDriverPackages(c_OldDriverInf, c_Company))
+    {
+        packages.push_back(std::move(package));
+    }
+    std::stable_sort(packages.begin(), packages.end(), [](const auto & left, const auto & right) { return left.VersionNumber > right.VersionNumber; });
+    return packages;
+}
+
+// Copies the settings that the driver doesn't have yet under its new name: those of each model, in a key such as
+// "VID_AA54&PID_7F0B", and the device of the music programs. Without them, the driver uses its defaults, so a failure
+// doesn't stop the setup. Windows makes the new service when it installs the driver on the first device.
+void CopyOldSettings()
+{
+    constexpr wchar_t c_Models[] = L"VID_AA54&";
+    constexpr wchar_t c_AsioDevice[] = L"AsioDevice";
+    constexpr wchar_t c_Parameters[] = L"Parameters";
+
+    HKEY oldService = nullptr;
+    HKEY newService = nullptr;
+    HKEY oldKey = nullptr;
+    HKEY newKey = nullptr;
+    if ((RegOpenKeyExW(HKEY_LOCAL_MACHINE, c_OldServiceKey, 0, KEY_READ, &oldService) == ERROR_SUCCESS) &&
+        (RegOpenKeyExW(HKEY_LOCAL_MACHINE, c_ServiceKey, 0, KEY_READ | KEY_WRITE, &newService) == ERROR_SUCCESS))
+    {
+        wchar_t device[1024]{};
+        DWORD   size = sizeof(device);
+        if ((RegGetValueW(newService, nullptr, c_AsioDevice, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND) &&
+            (RegGetValueW(oldService, nullptr, c_AsioDevice, RRF_RT_REG_SZ, nullptr, device, &size) == ERROR_SUCCESS))
+        {
+            RegSetValueExW(newService, c_AsioDevice, 0, REG_SZ, reinterpret_cast<const BYTE *>(device), size);
+        }
+
+        if ((RegOpenKeyExW(oldService, c_Parameters, 0, KEY_READ, &oldKey) == ERROR_SUCCESS) &&
+            (RegCreateKeyExW(newService, c_Parameters, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &newKey, nullptr) == ERROR_SUCCESS))
+        {
+            wchar_t name[256]{};
+            DWORD   length = ARRAYSIZE(name);
+            for (DWORD index = 0; RegEnumKeyExW(oldKey, index, name, &length, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS; ++index)
+            {
+                HKEY  model = nullptr;
+                DWORD made = 0;
+                if ((_wcsnicmp(name, c_Models, ARRAYSIZE(c_Models) - 1) == 0) &&
+                    (RegCreateKeyExW(newKey, name, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &model, &made) == ERROR_SUCCESS))
+                {
+                    if (made == REG_CREATED_NEW_KEY)
+                    {
+                        RegCopyTreeW(oldKey, name, model);
+                    }
+                    RegCloseKey(model);
+                }
+                length = ARRAYSIZE(name);
+            }
+        }
+    }
+    for (const HKEY key : {newKey, oldKey, newService, oldService})
+    {
+        if (key != nullptr)
+        {
+            RegCloseKey(key);
+        }
+    }
+}
+
 void InstallDriver(const std::wstring & inf, Outcome & outcome)
 {
     // This gives the name that Windows uses for this driver package. If Windows already has the same package, nothing
@@ -524,7 +597,7 @@ void InstallDriver(const std::wstring & inf, Outcome & outcome)
     // then remove the packages that no device needs any more.
     std::wstring              store;
     std::vector<std::wstring> others;
-    for (const auto & package : driverstore::FindDriverPackages(c_DriverInf, c_Company))
+    for (const auto & package : FindOwnPackages())
     {
         if (driverstore::EqualsNoCase(package.PublishedName, name))
         {
@@ -557,7 +630,7 @@ void InstallDriver(const std::wstring & inf, Outcome & outcome)
 // The devices go back to the driver of Windows.
 void UninstallDriver(Outcome & outcome)
 {
-    for (const auto & package : driverstore::FindDriverPackages(c_DriverInf, c_Company))
+    for (const auto & package : FindOwnPackages())
     {
         BOOL restart = FALSE;
         if (DiUninstallDriverW(nullptr, package.DriverStoreInfPath.c_str(), 0, &restart))
@@ -581,7 +654,7 @@ void CheckBeforeInstall(const Version & version, bool quiet)
     CheckWindows();
     CheckNothingIsRunning(InstallFolder());
 
-    const auto packages = driverstore::FindDriverPackages(c_DriverInf, c_Company); // Newest first
+    const auto packages = FindOwnPackages(); // Newest first
     if (!packages.empty() && (packages.front().VersionNumber > version.Number))
     {
         throw SetupError{L"This PC has a newer version, " + packages.front().Version + L". Uninstall that one first if you want version " + version.Text + L"."};
@@ -640,6 +713,7 @@ void Install(const Version & version, Outcome & outcome)
     }
 
     InstallDriver(folder + L"Driver\\" + c_DriverInf, outcome);
+    CopyOldSettings();
 
     // An older test version may have added a certificate that this version doesn't need.
     if (!previous.empty() && (previous != current) && RemoveCertificate(previous))
@@ -652,6 +726,11 @@ void Install(const Version & version, Outcome & outcome)
         {
             SetUninstallValue(c_TestCertificateValue, REG_BINARY, current.data(), current.size());
         }
+    }
+
+    for (const wchar_t * file : c_OldFiles)
+    {
+        DeleteFileW((folder + file).c_str());
     }
 
     const HRESULT registered = CallAsioDll(folder, "DllRegisterServer");

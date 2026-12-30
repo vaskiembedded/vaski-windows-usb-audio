@@ -26,7 +26,7 @@ namespace driverstore
         std::wstring PublishedInfPath{};
         std::wstring PublishedName{};
 
-        // the INF file name the package was built with, such as USBAudio2-ACX.inf
+        // the INF file name the package was built with, such as VaskiUSBAudio.inf
         std::wstring OriginalInfName{};
 
         // the INF inside the driver store's FileRepository folder, next to the package's files

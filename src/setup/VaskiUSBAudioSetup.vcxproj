@@ -43,12 +43,13 @@
     <!-- Pass SignedDriverFolder for a setup program around a driver that Microsoft signed. Without it, the setup program
          carries the test-signed driver of this PC and its certificate, and only works with test signing turned on. -->
     <BuiltFiles>$(SolutionDir)..\vsfiles\out\</BuiltFiles>
-    <DriverBuildFolder>$(BuiltFiles)USBAudioAcxDriver\$(Platform)\$(Configuration)\</DriverBuildFolder>
+    <DriverBuildFolder>$(BuiltFiles)VaskiUSBAudioDriver\$(Platform)\$(Configuration)\</DriverBuildFolder>
     <DriverFolder Condition="'$(SignedDriverFolder)'!=''">$(SignedDriverFolder)</DriverFolder>
-    <DriverFolder Condition="'$(SignedDriverFolder)'==''">$(DriverBuildFolder)USBAudioAcxDriver</DriverFolder>
+    <DriverFolder Condition="'$(SignedDriverFolder)'==''">$(DriverBuildFolder)VaskiUSBAudioDriver</DriverFolder>
     <!-- The ARM64EC build makes a DLL that both ARM64 and x64 music programs can load. -->
     <AsioPlatform>$(Platform)</AsioPlatform>
     <AsioPlatform Condition="'$(Platform)'=='ARM64'">ARM64EC</AsioPlatform>
+    <PackedFiles>$(IntDir)files</PackedFiles>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -72,7 +73,7 @@
     </Link>
     <ResourceCompile>
       <PreprocessorDefinitions Condition="'$(SignedDriverFolder)'==''">TEST_SIGNED_DRIVER;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(DriverFolder);$(DriverBuildFolder);$(BuiltFiles)USBAsio\$(AsioPlatform)\$(Configuration);$(BuiltFiles)uac2-control-panel\$(Platform)\$(Configuration);$(SolutionDir)..\..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(PackedFiles);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Manifest>
       <AdditionalManifestFiles>app.manifest</AdditionalManifestFiles>
@@ -92,5 +93,19 @@
   <ItemGroup>
     <None Include="app.manifest" />
   </ItemGroup>
+  <ItemGroup>
+    <FileToPack Include="$(DriverFolder)\VaskiUSBAudio.inf" />
+    <FileToPack Include="$(DriverFolder)\VaskiUSBAudio.sys" />
+    <FileToPack Include="$(DriverFolder)\VaskiUSBAudio.cat" />
+    <FileToPack Include="$(DriverBuildFolder)VaskiUSBAudio.cer" Condition="'$(SignedDriverFolder)'==''" />
+    <FileToPack Include="$(BuiltFiles)USBAsio\$(AsioPlatform)\$(Configuration)\VaskiUSBAsio.dll" />
+    <FileToPack Include="$(BuiltFiles)uac2-control-panel\$(Platform)\$(Configuration)\VaskiUSBAsioControlPanel.exe" />
+    <FileToPack Include="$(SolutionDir)..\..\LICENSE" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- The resource compiler takes the first file with the right name from a list of folders. With only these copies to
+       choose from, it can't take another file with the same name. -->
+  <Target Name="CopyFilesToPack" BeforeTargets="ResourceCompile">
+    <Copy SourceFiles="@(FileToPack)" DestinationFolder="$(PackedFiles)" />
+  </Target>
 </Project>

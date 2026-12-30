@@ -1,6 +1,6 @@
 ﻿//{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
-// Used by USBAudioAcxDriver.rc
+// Used by VaskiUSBAudioDriver.rc
 
 // Next default values for new objects
 //

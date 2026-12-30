@@ -66,12 +66,12 @@ New-Item $release -ItemType Directory -Force | Out-Null
 
 foreach ($buildPlatform in $Platform) {
     if (-not $SignedDriverPath) {
-        Invoke-Build 'uac2-driver\USBAudioAcxDriver.sln' $buildPlatform
+        Invoke-Build 'uac2-driver\VaskiUSBAudioDriver.sln' $buildPlatform
     }
 
     if ($DriverCab) {
         # Microsoft makes the catalog, so that stays out of the .cab file.
-        $driver = Join-Path $out "USBAudioAcxDriver\$buildPlatform\Release"
+        $driver = Join-Path $out "VaskiUSBAudioDriver\$buildPlatform\Release"
         $directives = Join-Path $release "$buildPlatform.ddf"
         @(
             '.OPTION EXPLICIT'
@@ -79,20 +79,20 @@ foreach ($buildPlatform in $Platform) {
             '.Set CompressionType=MSZIP'
             '.Set Cabinet=on'
             '.Set Compress=on'
-            ".Set CabinetNameTemplate=USBAudio2-ACX-$buildPlatform.cab"
+            ".Set CabinetNameTemplate=VaskiUSBAudio-$buildPlatform.cab"
             ".Set DiskDirectoryTemplate=`"$release`""
             '.Set InfFileName=NUL'
             '.Set RptFileName=NUL'
             ".Set DestinationDir=$buildPlatform"
-            "`"$driver\USBAudioAcxDriver\USBAudio2-ACX.inf`""
-            "`"$driver\USBAudioAcxDriver\USBAudio2-ACX.sys`""
-            "`"$driver\USBAudio2-ACX.pdb`""
+            "`"$driver\VaskiUSBAudioDriver\VaskiUSBAudio.inf`""
+            "`"$driver\VaskiUSBAudioDriver\VaskiUSBAudio.sys`""
+            "`"$driver\VaskiUSBAudio.pdb`""
         ) | Set-Content $directives -Encoding ascii
         & "$env:SystemRoot\System32\makecab.exe" /F $directives | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "The .cab file for $buildPlatform couldn't be made." }
         Remove-Item $directives
 
-        $cab = Join-Path $release "USBAudio2-ACX-$buildPlatform.cab"
+        $cab = Join-Path $release "VaskiUSBAudio-$buildPlatform.cab"
         Invoke-Sign $cab
         Write-Host "Made $cab"
         continue
@@ -108,9 +108,9 @@ foreach ($buildPlatform in $Platform) {
     $options = @('/t:Rebuild')
     $name = "VaskiUSBAudioSetup-$buildPlatform-test.exe"
     if ($SignedDriverPath) {
-        $inf = @(Get-ChildItem (Join-Path $SignedDriverPath $buildPlatform) -Recurse -File -Filter 'USBAudio2-ACX.inf')
-        if ($inf.Count -ne 1) { throw "There must be one USBAudio2-ACX.inf in the folder $buildPlatform of $SignedDriverPath." }
-        $catalog = Get-AuthenticodeSignature (Join-Path $inf[0].DirectoryName 'USBAudio2-ACX.cat')
+        $inf = @(Get-ChildItem (Join-Path $SignedDriverPath $buildPlatform) -Recurse -File -Filter 'VaskiUSBAudio.inf')
+        if ($inf.Count -ne 1) { throw "There must be one VaskiUSBAudio.inf in the folder $buildPlatform of $SignedDriverPath." }
+        $catalog = Get-AuthenticodeSignature (Join-Path $inf[0].DirectoryName 'VaskiUSBAudio.cat')
         if (($catalog.Status -ne 'Valid') -or ($catalog.SignerCertificate.Subject -notlike '*Microsoft Windows Hardware Compatibility Publisher*')) {
             throw "Microsoft didn't sign the driver in $($inf[0].DirectoryName)."
         }

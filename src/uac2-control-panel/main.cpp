@@ -58,7 +58,7 @@ using Microsoft::WRL::ComPtr;
 namespace
 {
 
-constexpr wchar_t  c_ServiceName[] = L"USBAudio2-ACX";
+constexpr wchar_t  c_ServiceName[] = L"VaskiUSBAudio";
 constexpr UINT_PTR c_StatusTimer = 1;
 constexpr UINT     c_StatusTimerMs = 1000;
 
