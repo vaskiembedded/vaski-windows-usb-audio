@@ -13,9 +13,9 @@
     Signing is never implicit. Every caller passes -CertificateThumbprint, or sets
     LLA_SIGNING_THUMBPRINT, and nothing here runs unless one of those is present.
 
-    Files that already carry a valid signature are skipped, so redistributables that Microsoft
-    already signed, such as the Windows App SDK bootstrapper and WebView2, keep their signature
-    instead of being signed again with ours. Pass -Force to sign them anyway.
+    Files that already carry a valid signature are skipped, so files that Microsoft already signed,
+    such as the driver, keep their signature instead of being signed again with ours. Pass -Force
+    to sign them anyway.
 
     Every signature is timestamped, so it stays valid after the certificate expires.
 
