@@ -110,6 +110,7 @@ class RtPacketObject
     PAGED_CODE_SEG
     NTSTATUS
     CopyFromRtPacketToOutputData(
+        _In_ CStreamEngine *                 streamEngine,
         _In_ ULONG                           deviceIndex,
         _Inout_updates_bytes_(length) PUCHAR buffer,
         _In_ ULONG                           length,
@@ -124,6 +125,7 @@ class RtPacketObject
     PAGED_CODE_SEG
     NTSTATUS
     CopyToRtPacketFromInputData(
+        _In_ CStreamEngine *            streamEngine,
         _In_ ULONG                      deviceIndex,
         _In_reads_bytes_(length) PUCHAR buffer,
         _In_ ULONG                      length,
@@ -188,7 +190,7 @@ class RtPacketObject
   private:
     typedef struct _RT_PACKET_INFO
     {
-        PVOID *   RtPackets{nullptr}; // This is retained regardless of Run/Stop.
+        PVOID *   RtPackets{nullptr}; // This is retained regardless of Run/Stop. The mixing thread uses the slot only while this is set.
         ULONG     RtPacketsCount{0};  // This is retained regardless of Run/Stop.
         ULONG     RtPacketSize{0};    // This is retained regardless of Run/Stop.
         ULONGLONG RtPacketPosition{0ULL};
@@ -197,7 +199,7 @@ class RtPacketObject
         ULONGLONG LastPacketStartQpcPosition{0ULL};
         ULONG     UsbChannel{0}; // stereo 2nd stream will be 2
         ULONG     Channels{0};   // Number of channels in Acx Audio
-        bool      Pause{false};
+        volatile LONG Pause{FALSE};
     } RT_PACKET_INFO;
 
     const PDEVICE_CONTEXT    m_deviceContext;
@@ -218,7 +220,7 @@ class RtPacketObject
     DWORD         m_inputAvgBytesPerSec{0};
     DWORD         m_outputAvgBytesPerSec{0};
 
-    WDFWAITLOCK m_rtPacketLock{nullptr};
+    WDFWAITLOCK m_rtPacketLock{nullptr}; // Serializes the threads that set the packets. The mixing thread does not take it.
 };
 
 #endif

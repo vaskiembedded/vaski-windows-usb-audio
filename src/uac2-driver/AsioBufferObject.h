@@ -183,7 +183,7 @@ class AsioBufferObject
 
     const PDEVICE_CONTEXT                 m_deviceContext;
     AudioIsochronousEngine *              m_audioIsochronousEngine{nullptr};
-    bool                                  m_isReady{false};
+    volatile LONG                         m_isReady{FALSE};
     PMDL                                  m_recMdl{nullptr};
     bool                                  m_recMdlLocked{false};
     PBYTE                                 m_recBuffer{nullptr};

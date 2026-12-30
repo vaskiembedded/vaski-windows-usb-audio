@@ -297,7 +297,6 @@ void RtPacketObject::Pause(
         }
         for (ULONG deviceIndex = 0; deviceIndex < numOfDevices; deviceIndex++)
         {
-            rtPacketInfo[deviceIndex].Pause = true;
             for (ULONG packet = 0; packet < rtPacketInfo[deviceIndex].RtPacketsCount; packet++)
             {
                 if ((rtPacketInfo[deviceIndex].RtPackets[packet] != nullptr) && (rtPacketInfo[deviceIndex].RtPacketSize != 0))
@@ -308,7 +307,26 @@ void RtPacketObject::Pause(
         }
     };
 
+    auto setPause = [](RT_PACKET_INFO * rtPacketInfo, ULONG numOfDevices) noexcept -> void {
+        for (ULONG deviceIndex = 0; (rtPacketInfo != nullptr) && (deviceIndex < numOfDevices); deviceIndex++)
+        {
+            InterlockedExchange(&rtPacketInfo[deviceIndex].Pause, TRUE);
+        }
+    };
+
     WdfWaitLockAcquire(m_rtPacketLock, nullptr);
+
+    if (pauseInput)
+    {
+        setPause(m_inputRtPacketInfo, m_numOfInputDevices);
+    }
+    if (pauseOutput)
+    {
+        setPause(m_outputRtPacketInfo, m_numOfOutputDevices);
+    }
+
+    // Clear the packets once the mixing thread is done with them.
+    m_audioIsochronousEngine->WaitForMixingPass();
 
     if (pauseInput)
     {
@@ -349,7 +367,7 @@ void RtPacketObject::Resume(
 
     if (deviceIndex < numOfDevices)
     {
-        rtPacketInfo[deviceIndex].Pause = false;
+        InterlockedExchange(&rtPacketInfo[deviceIndex].Pause, FALSE);
     }
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit");
 }
@@ -404,7 +422,6 @@ RtPacketObject::SetRtPackets(
         RETURN_NTSTATUS_IF_TRUE(TRUE, STATUS_INVALID_DEVICE_STATE);
     }
 
-    rtPacketInfo[deviceIndex].RtPackets = rtPackets;
     rtPacketInfo[deviceIndex].RtPacketsCount = rtPacketsCount;
     rtPacketInfo[deviceIndex].RtPacketSize = rtPacketSize;
     rtPacketInfo[deviceIndex].UsbChannel = channel;
@@ -415,6 +432,9 @@ RtPacketObject::SetRtPackets(
     // the running stream's packet position.
     ResetInternal(isInput, deviceIndex);
     ResetCurrentPacket(isInput, deviceIndex);
+
+    // Publish the packets last, when the rest of the slot is complete.
+    InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&rtPacketInfo[deviceIndex].RtPackets), rtPackets);
 
     WdfWaitLockRelease(m_rtPacketLock);
 
@@ -454,7 +474,9 @@ void RtPacketObject::UnsetRtPackets(
         WdfWaitLockAcquire(m_rtPacketLock, nullptr);
         if (rtPacketInfo[deviceIndex].RtPackets == rtPackets)
         {
-            rtPacketInfo[deviceIndex].RtPackets = nullptr;
+            // The caller frees the packets next, so wait until the mixing thread is done with them.
+            InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&rtPacketInfo[deviceIndex].RtPackets), nullptr);
+            m_audioIsochronousEngine->WaitForMixingPass();
             rtPacketInfo[deviceIndex].RtPacketsCount = 0;
             rtPacketInfo[deviceIndex].RtPacketSize = 0;
         }
@@ -466,6 +488,7 @@ _Use_decl_annotations_
 PAGED_CODE_SEG
 NTSTATUS
 RtPacketObject::CopyFromRtPacketToOutputData(
+    CStreamEngine *  streamEngine,
     ULONG            deviceIndex,
     PUCHAR           buffer,
     ULONG            length,
@@ -488,7 +511,8 @@ RtPacketObject::CopyFromRtPacketToOutputData(
 
     RT_PACKET_INFO * rtPacketInfo = &(m_outputRtPacketInfo[deviceIndex]);
 
-    WdfWaitLockAcquire(m_rtPacketLock, nullptr);
+    // This runs in a mixing pass, so the slot stays as it is until the end of the pass if its packets are set now.
+    PVOID * const rtPackets = static_cast<PVOID *>(ReadPointerAcquire(reinterpret_cast<PVOID const volatile *>(&rtPacketInfo->RtPackets)));
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry, RtPacketPosition, rtPacketSize, rtPacketsCount = %llu, %u, %u", rtPacketInfo->RtPacketPosition, rtPacketInfo->RtPacketSize, rtPacketInfo->RtPacketsCount);
 
@@ -496,9 +520,8 @@ RtPacketObject::CopyFromRtPacketToOutputData(
     ASSERT(length != 0);
     ASSERT(transferObject != nullptr);
     ASSERT(m_deviceContext != nullptr);
-    ASSERT(m_audioIsochronousEngine->GetRenderStreamEngine(deviceIndex) != nullptr);
+    ASSERT(streamEngine != nullptr);
     ASSERT(transferObject->GetTransferredBytesInThisIrp() != 0);
-    ASSERT(((rtPacketInfo->RtPackets == nullptr) && (rtPacketInfo->RtPacketsCount == 0) && (rtPacketInfo->RtPacketSize == 0)) || ((rtPacketInfo->RtPackets != nullptr) && (rtPacketInfo->RtPacketsCount != 0) && (rtPacketInfo->RtPacketSize != 0)));
 
     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - TransferredBytesInThisIrp = %u", transferObject->GetTransferredBytesInThisIrp());
     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - m_outputRtPacketInfo[deviceIndex].rtPacketSize = %u", rtPacketInfo->RtPacketSize);
@@ -507,9 +530,9 @@ RtPacketObject::CopyFromRtPacketToOutputData(
     IF_TRUE_ACTION_JUMP(length == 0, status = STATUS_INVALID_PARAMETER, CopyFromRtPacketToOutputData_Exit);
     IF_TRUE_ACTION_JUMP(transferObject == nullptr, status = STATUS_INVALID_PARAMETER, CopyFromRtPacketToOutputData_Exit);
     IF_TRUE_ACTION_JUMP(m_deviceContext == nullptr, status = STATUS_UNSUCCESSFUL, CopyFromRtPacketToOutputData_Exit);
-    IF_TRUE_ACTION_JUMP(m_audioIsochronousEngine->GetRenderStreamEngine(deviceIndex) == nullptr, status = STATUS_UNSUCCESSFUL, CopyFromRtPacketToOutputData_Exit);
+    IF_TRUE_ACTION_JUMP(streamEngine == nullptr, status = STATUS_UNSUCCESSFUL, CopyFromRtPacketToOutputData_Exit);
     IF_TRUE_ACTION_JUMP(transferObject->GetTransferredBytesInThisIrp() == 0, status = STATUS_UNSUCCESSFUL, CopyFromRtPacketToOutputData_Exit);
-    IF_TRUE_ACTION_JUMP((rtPacketInfo->RtPackets == nullptr) || (rtPacketInfo->RtPacketsCount == 0), status = STATUS_SUCCESS, CopyFromRtPacketToOutputData_Exit);
+    IF_TRUE_ACTION_JUMP((rtPackets == nullptr) || (rtPacketInfo->RtPacketsCount == 0), status = STATUS_SUCCESS, CopyFromRtPacketToOutputData_Exit);
     IF_TRUE_ACTION_JUMP(rtPacketInfo->RtPacketSize == 0, status = STATUS_UNSUCCESSFUL, CopyFromRtPacketToOutputData_Exit);
     IF_TRUE_ACTION_JUMP(rtPacketInfo->Pause, status = STATUS_SUCCESS, CopyFromRtPacketToOutputData_Exit);
     IF_TRUE_ACTION_JUMP((usbBytesPerSample * usbChannels) == 0, status = STATUS_UNSUCCESSFUL, CopyFromRtPacketToOutputData_Exit);
@@ -529,7 +552,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
             bool  copySamples = ((acxCh + rtPacketInfo->UsbChannel) < m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.UsbChannels);
             ULONG rtPacketIndex = (rtPacketInfo->RtPacketPosition / rtPacketInfo->RtPacketSize) % rtPacketInfo->RtPacketsCount;
             ULONG srcIndexInRtPacket = rtPacketInfo->RtPacketPosition % rtPacketInfo->RtPacketSize + acxCh * m_outputBytesPerSample;
-            PBYTE srcData = (PBYTE)rtPacketInfo->RtPackets[rtPacketIndex];
+            PBYTE srcData = (PBYTE)rtPackets[rtPacketIndex];
             PBYTE dstData = (PBYTE)buffer;
 
             TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, srcIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, srcIndexInRtPacket);
@@ -623,7 +646,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
                     // {
                     // 	CHAR outputString[100] = "";
                     // 	sprintf_s(outputString, sizeof(outputString), "DumpByteArray rtPackets[%d]", rtPacketIndex);
-                    // 	DumpByteArray(outputString, (UCHAR*)rtPacketInfo->RtPackets[rtPacketIndex], rtPacketInfo->RtPacketSize);
+                    // 	DumpByteArray(outputString, (UCHAR*)rtPackets[rtPacketIndex], rtPacketInfo->RtPacketSize);
                     // }
                     bytesCopiedUpToBoundary = totalProcessedBytesSoFar + bytesCopiedDstData;
                     bytesCopiedSrcDataUpToBoundary = bytesCopiedSrcData;
@@ -631,7 +654,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
                     srcIndexInRtPacket = acxCh * m_outputBytesPerSample;
                     rtPacketIndex++;
                     rtPacketIndex %= rtPacketInfo->RtPacketsCount;
-                    srcData = ((PBYTE)rtPacketInfo->RtPackets[rtPacketIndex]);
+                    srcData = ((PBYTE)rtPackets[rtPacketIndex]);
                     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, srcIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, srcIndexInRtPacket);
                 }
             }
@@ -644,7 +667,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
             bool  copySamples = ((acxCh + rtPacketInfo->UsbChannel) < m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.UsbChannels);
             ULONG rtPacketIndex = (rtPacketInfo->RtPacketPosition / rtPacketInfo->RtPacketSize) % rtPacketInfo->RtPacketsCount;
             ULONG srcIndexInRtPacket = rtPacketInfo->RtPacketPosition % rtPacketInfo->RtPacketSize + acxCh * m_outputBytesPerSample;
-            PBYTE srcData = (PBYTE)rtPacketInfo->RtPackets[rtPacketIndex];
+            PBYTE srcData = (PBYTE)rtPackets[rtPacketIndex];
             PBYTE dstData = (PBYTE)buffer;
 
             TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, srcIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, srcIndexInRtPacket);
@@ -670,7 +693,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
                     // {
                     // 	CHAR outputString[100] = "";
                     // 	sprintf_s(outputString, sizeof(outputString), "DumpByteArray rtPackets[%d]", rtPacketIndex);
-                    // 	DumpByteArray(outputString, (UCHAR*)rtPacketInfo->RtPackets[rtPacketIndex], rtPacketInfo->RtPacketSize);
+                    // 	DumpByteArray(outputString, (UCHAR*)rtPackets[rtPacketIndex], rtPacketInfo->RtPacketSize);
                     // }
                     bytesCopiedUpToBoundary = totalProcessedBytesSoFar + bytesCopiedDstData;
                     bytesCopiedSrcDataUpToBoundary = bytesCopiedSrcData;
@@ -678,7 +701,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
                     srcIndexInRtPacket = acxCh * m_outputBytesPerSample;
                     rtPacketIndex++;
                     rtPacketIndex %= rtPacketInfo->RtPacketsCount;
-                    srcData = ((PBYTE)rtPacketInfo->RtPackets[rtPacketIndex]);
+                    srcData = ((PBYTE)rtPackets[rtPacketIndex]);
                     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, srcIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, srcIndexInRtPacket);
                 }
             }
@@ -696,7 +719,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
         ASSERT(rtPacketInfo->UsbChannel == 0);
         ULONG rtPacketIndex = (rtPacketInfo->RtPacketPosition / rtPacketInfo->RtPacketSize) % rtPacketInfo->RtPacketsCount;
         ULONG srcIndexInRtPacket = rtPacketInfo->RtPacketPosition % rtPacketInfo->RtPacketSize;
-        PBYTE srcData = (PBYTE)rtPacketInfo->RtPackets[rtPacketIndex];
+        PBYTE srcData = (PBYTE)rtPackets[rtPacketIndex];
         PBYTE dstData = (PBYTE)buffer;
 
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - rtPacketIndex, srcIndexInRtPacket, %u, %u", rtPacketIndex, srcIndexInRtPacket);
@@ -722,7 +745,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
             rtPacketIndex %= rtPacketInfo->RtPacketsCount;
             bytesCopiedSrcDataUpToBoundary = rtPacketInfo->RtPacketSize - srcIndexInRtPacket;
 
-            srcData = ((PBYTE)rtPacketInfo->RtPackets[rtPacketIndex]);
+            srcData = ((PBYTE)rtPackets[rtPacketIndex]);
             RtlCopyMemory(dstData + (rtPacketInfo->RtPacketSize - srcIndexInRtPacket), srcData, min(length - (rtPacketInfo->RtPacketSize - srcIndexInRtPacket), rtPacketInfo->RtPacketSize));
 
             bytesCopiedUpToBoundary = totalProcessedBytesSoFar + (rtPacketInfo->RtPacketSize - srcIndexInRtPacket);
@@ -757,18 +780,16 @@ RtPacketObject::CopyFromRtPacketToOutputData(
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - index, completedRtPacket, estimatedQPCPosition, qpcPosition, PeriodQPCPosition, bytesCopiedUpToBoundary, TransferredBytesInThisIrp, RtPacketEstimatedPosition, bytesCopiedSrcDataUpToBoundary, %d, %llu, %llu, %llu, %llu, %u, %u, %llu, %u", transferObject->GetIndex(), completedRtPacket, estimatedQPCPosition, transferObject->GetQPCPosition(), transferObject->GetPeriodQPCPosition(), bytesCopiedUpToBoundary, transferObject->GetTransferredBytesInThisIrp(), rtPacketInfo->RtPacketEstimatedPosition, bytesCopiedSrcDataUpToBoundary);
 
         // Tell ACX we've completed the packet.
-        if ((m_audioIsochronousEngine->GetRenderStreamEngine(deviceIndex) != nullptr) && (m_audioIsochronousEngine->GetRenderStreamEngine(deviceIndex)->GetACXStream() != nullptr))
+        if ((streamEngine != nullptr) && (streamEngine->GetACXStream() != nullptr))
         {
-            TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, "call AcxRtStreamNotifyPacketComplete(%p, %llu, %llu)", m_audioIsochronousEngine->GetRenderStreamEngine(deviceIndex) != nullptr ? m_audioIsochronousEngine->GetRenderStreamEngine(deviceIndex)->GetACXStream() : (void *)(1), completedRtPacket, estimatedQPCPosition);
-            (void)AcxRtStreamNotifyPacketComplete(m_audioIsochronousEngine->GetRenderStreamEngine(deviceIndex)->GetACXStream(), completedRtPacket, estimatedQPCPosition);
+            TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, "call AcxRtStreamNotifyPacketComplete(%p, %llu, %llu)", streamEngine != nullptr ? streamEngine->GetACXStream() : (void *)(1), completedRtPacket, estimatedQPCPosition);
+            (void)AcxRtStreamNotifyPacketComplete(streamEngine->GetACXStream(), completedRtPacket, estimatedQPCPosition);
         }
     }
     InterlockedAdd64((LONG64 *)&(rtPacketInfo->RtPacketPosition), bytesCopiedSrcData);
 
 CopyFromRtPacketToOutputData_Exit:
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit, RtPacketPosition, bytesCopiedSrcData, bytesCopiedUpToBoundary = %llu, %u, %u", rtPacketInfo->RtPacketPosition, bytesCopiedSrcData, bytesCopiedUpToBoundary);
-
-    WdfWaitLockRelease(m_rtPacketLock);
 
     return status;
 }
@@ -777,6 +798,7 @@ _Use_decl_annotations_
 PAGED_CODE_SEG
 NTSTATUS
 RtPacketObject::CopyToRtPacketFromInputData(
+    CStreamEngine *  streamEngine,
     ULONG            deviceIndex,
     PUCHAR           buffer,
     ULONG            length,
@@ -799,7 +821,8 @@ RtPacketObject::CopyToRtPacketFromInputData(
 
     RT_PACKET_INFO * rtPacketInfo = &(m_inputRtPacketInfo[deviceIndex]);
 
-    WdfWaitLockAcquire(m_rtPacketLock, nullptr);
+    // This runs in a mixing pass, so the slot stays as it is until the end of the pass if its packets are set now.
+    PVOID * const rtPackets = static_cast<PVOID *>(ReadPointerAcquire(reinterpret_cast<PVOID const volatile *>(&rtPacketInfo->RtPackets)));
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry, RtPacketPosition, rtPacketSize, rtPacketsCount = %llu, %u, %u", rtPacketInfo->RtPacketPosition, rtPacketInfo->RtPacketSize, rtPacketInfo->RtPacketsCount);
 
@@ -807,9 +830,8 @@ RtPacketObject::CopyToRtPacketFromInputData(
     ASSERT(length != 0);
     ASSERT(transferObject != nullptr);
     ASSERT(m_deviceContext != nullptr);
-    ASSERT(m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex) != nullptr);
+    ASSERT(streamEngine != nullptr);
     ASSERT(transferObject->GetTransferredBytesInThisIrp() != 0);
-    ASSERT(((rtPacketInfo->RtPackets == nullptr) && (rtPacketInfo->RtPacketsCount == 0) && (rtPacketInfo->RtPacketSize == 0)) || ((rtPacketInfo->RtPackets != nullptr) && (rtPacketInfo->RtPacketsCount != 0) && (rtPacketInfo->RtPacketSize != 0)));
 
     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - TransferredBytesInThisIrp = %u", transferObject->GetTransferredBytesInThisIrp());
     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - m_inputRtPacketInfo[deviceIndex].rtPacketSize = %u", rtPacketInfo->RtPacketSize);
@@ -818,9 +840,9 @@ RtPacketObject::CopyToRtPacketFromInputData(
     IF_TRUE_ACTION_JUMP(length == 0, status = STATUS_INVALID_PARAMETER, CopyToRtPacketFromInputData_Exit);
     IF_TRUE_ACTION_JUMP(transferObject == nullptr, status = STATUS_INVALID_PARAMETER, CopyToRtPacketFromInputData_Exit);
     IF_TRUE_ACTION_JUMP(m_deviceContext == nullptr, status = STATUS_UNSUCCESSFUL, CopyToRtPacketFromInputData_Exit);
-    IF_TRUE_ACTION_JUMP(m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex) == nullptr, status = STATUS_UNSUCCESSFUL, CopyToRtPacketFromInputData_Exit);
+    IF_TRUE_ACTION_JUMP(streamEngine == nullptr, status = STATUS_UNSUCCESSFUL, CopyToRtPacketFromInputData_Exit);
     IF_TRUE_ACTION_JUMP(transferObject->GetTransferredBytesInThisIrp() == 0, status = STATUS_UNSUCCESSFUL, CopyToRtPacketFromInputData_Exit);
-    IF_TRUE_ACTION_JUMP((rtPacketInfo->RtPackets == nullptr) || (rtPacketInfo->RtPacketsCount == 0), status = STATUS_SUCCESS, CopyToRtPacketFromInputData_Exit);
+    IF_TRUE_ACTION_JUMP((rtPackets == nullptr) || (rtPacketInfo->RtPacketsCount == 0), status = STATUS_SUCCESS, CopyToRtPacketFromInputData_Exit);
     IF_TRUE_ACTION_JUMP(rtPacketInfo->RtPacketSize == 0, status = STATUS_UNSUCCESSFUL, CopyToRtPacketFromInputData_Exit);
     IF_TRUE_ACTION_JUMP(rtPacketInfo->Pause, status = STATUS_SUCCESS, CopyToRtPacketFromInputData_Exit);
     IF_TRUE_ACTION_JUMP((usbBytesPerSample * usbChannels) == 0, status = STATUS_UNSUCCESSFUL, CopyToRtPacketFromInputData_Exit);
@@ -842,7 +864,7 @@ RtPacketObject::CopyToRtPacketFromInputData(
             ULONG rtPacketIndex = (rtPacketInfo->RtPacketPosition / rtPacketInfo->RtPacketSize) % rtPacketInfo->RtPacketsCount;
             ULONG dstIndexInRtPacket = rtPacketInfo->RtPacketPosition % rtPacketInfo->RtPacketSize + acxCh * m_inputBytesPerSample;
             PBYTE srcData = (PBYTE)buffer;
-            PBYTE dstData = (PBYTE)rtPacketInfo->RtPackets[rtPacketIndex];
+            PBYTE dstData = (PBYTE)rtPackets[rtPacketIndex];
 
             TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, dstIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, dstIndexInRtPacket);
             TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - srcData, buffer, length = %p, %p, %u", srcData, buffer, length);
@@ -905,7 +927,7 @@ RtPacketObject::CopyToRtPacketFromInputData(
                     dstIndexInRtPacket = acxCh * m_inputBytesPerSample;
                     rtPacketIndex++;
                     rtPacketIndex %= rtPacketInfo->RtPacketsCount;
-                    dstData = ((PBYTE)rtPacketInfo->RtPackets[rtPacketIndex]);
+                    dstData = ((PBYTE)rtPackets[rtPacketIndex]);
                     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, dstIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, dstIndexInRtPacket);
                 }
             }
@@ -919,7 +941,7 @@ RtPacketObject::CopyToRtPacketFromInputData(
             ULONG rtPacketIndex = (rtPacketInfo->RtPacketPosition / rtPacketInfo->RtPacketSize) % rtPacketInfo->RtPacketsCount;
             ULONG dstIndexInRtPacket = rtPacketInfo->RtPacketPosition % rtPacketInfo->RtPacketSize + acxCh * m_inputBytesPerSample;
             PBYTE srcData = (PBYTE)buffer;
-            PBYTE dstData = (PBYTE)rtPacketInfo->RtPackets[rtPacketIndex];
+            PBYTE dstData = (PBYTE)rtPackets[rtPacketIndex];
 
             TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, dstIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, dstIndexInRtPacket);
             TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - srcData, buffer, length = %p, %p, %u", srcData, buffer, length);
@@ -952,7 +974,7 @@ RtPacketObject::CopyToRtPacketFromInputData(
                     dstIndexInRtPacket = acxCh * m_inputBytesPerSample;
                     rtPacketIndex++;
                     rtPacketIndex %= rtPacketInfo->RtPacketsCount;
-                    dstData = ((PBYTE)rtPacketInfo->RtPackets[rtPacketIndex]);
+                    dstData = ((PBYTE)rtPackets[rtPacketIndex]);
                     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - acxCh, rtPacketIndex, dstIndexInRtPacket, %u, %u, %u", acxCh, rtPacketIndex, dstIndexInRtPacket);
                 }
             }
@@ -971,7 +993,7 @@ RtPacketObject::CopyToRtPacketFromInputData(
         ULONG rtPacketIndex = (rtPacketInfo->RtPacketPosition / rtPacketInfo->RtPacketSize) % rtPacketInfo->RtPacketsCount;
         ULONG dstIndexInRtPacket = rtPacketInfo->RtPacketPosition % rtPacketInfo->RtPacketSize;
         PBYTE srcData = (PBYTE)buffer;
-        PBYTE dstData = (PBYTE)rtPacketInfo->RtPackets[rtPacketIndex];
+        PBYTE dstData = (PBYTE)rtPackets[rtPacketIndex];
 
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - rtPacketIndex, dstIndexInRtPacket, %u, %u", rtPacketIndex, dstIndexInRtPacket);
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - srcData, buffer, length = %p, %p, %u", srcData, buffer, length);
@@ -996,7 +1018,7 @@ RtPacketObject::CopyToRtPacketFromInputData(
             rtPacketIndex %= rtPacketInfo->RtPacketsCount;
             bytesCopiedDstDataUpToBoundary = rtPacketInfo->RtPacketSize - dstIndexInRtPacket;
 
-            dstData = ((PBYTE)rtPacketInfo->RtPackets[rtPacketIndex]);
+            dstData = ((PBYTE)rtPackets[rtPacketIndex]);
             RtlCopyMemory(dstData, srcData + (rtPacketInfo->RtPacketSize - dstIndexInRtPacket), min(length - (rtPacketInfo->RtPacketSize - dstIndexInRtPacket), rtPacketInfo->RtPacketSize));
 
             bytesCopiedUpToBoundary = totalProcessedBytesSoFar + (rtPacketInfo->RtPacketSize - dstIndexInRtPacket);
@@ -1028,22 +1050,20 @@ RtPacketObject::CopyToRtPacketFromInputData(
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - index, completedRtPacket, estimatedQPCPosition, qpcPosition, PeriodQPCPosition, bytesCopiedUpToBoundary, TransferredBytesInThisIrp, RtPacketEstimatedPosition, bytesCopiedDstDataUpToBoundary, %d, %llu, %llu, %llu, %llu, %u, %u, %llu, %u", transferObject->GetIndex(), completedRtPacket, estimatedQPCPosition, transferObject->GetQPCPosition(), transferObject->GetPeriodQPCPosition(), bytesCopiedUpToBoundary, transferObject->GetTransferredBytesInThisIrp(), rtPacketInfo->RtPacketEstimatedPosition, bytesCopiedDstDataUpToBoundary);
 
         // Tell ACX we've completed the packet.
-        if ((m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex) != nullptr) && (m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex)->GetACXStream() != nullptr))
+        if ((streamEngine != nullptr) && (streamEngine->GetACXStream() != nullptr))
         {
-            (void)AcxRtStreamNotifyPacketComplete(m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex)->GetACXStream(), completedRtPacket, estimatedQPCPosition);
-            TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "call AcxRtStreamNotifyPacketComplete(%p, %llu, %llu)", m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex) != nullptr ? m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex)->GetACXStream() : (void *)(1), completedRtPacket, estimatedQPCPosition);
+            (void)AcxRtStreamNotifyPacketComplete(streamEngine->GetACXStream(), completedRtPacket, estimatedQPCPosition);
+            TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "call AcxRtStreamNotifyPacketComplete(%p, %llu, %llu)", streamEngine != nullptr ? streamEngine->GetACXStream() : (void *)(1), completedRtPacket, estimatedQPCPosition);
         }
         else
         {
-            TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "can't call AcxRtStreamNotifyPacketComplete, %p, %p", m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex), (m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex) != nullptr) ? m_audioIsochronousEngine->GetCaptureStreamEngine(deviceIndex)->GetACXStream() : nullptr);
+            TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "can't call AcxRtStreamNotifyPacketComplete, %p, %p", streamEngine, (streamEngine != nullptr) ? streamEngine->GetACXStream() : nullptr);
         }
     }
     InterlockedAdd64((LONG64 *)&(rtPacketInfo->RtPacketPosition), bytesCopiedDstData);
 
 CopyToRtPacketFromInputData_Exit:
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit, RtPacketPosition, bytesCopiedUpToBoundary, bytesCopiedDstData = %llu, %u, %u", rtPacketInfo->RtPacketPosition, bytesCopiedUpToBoundary, bytesCopiedDstData);
-
-    WdfWaitLockRelease(m_rtPacketLock);
 
     return status;
 }

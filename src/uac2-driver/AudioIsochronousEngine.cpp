@@ -3268,14 +3268,14 @@ AudioIsochronousEngine::StreamPrepareHardware(
         RETURN_NTSTATUS_IF_TRUE(m_captureStreamEngine == nullptr, STATUS_UNSUCCESSFUL);
         RETURN_NTSTATUS_IF_TRUE(deviceIndex >= m_numOfInputDevices, STATUS_INVALID_PARAMETER);
         RETURN_NTSTATUS_IF_TRUE(m_captureStreamEngine[deviceIndex] != nullptr, STATUS_UNSUCCESSFUL);
-        m_captureStreamEngine[deviceIndex] = streamEngine;
+        InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&m_captureStreamEngine[deviceIndex]), streamEngine);
     }
     else
     {
         RETURN_NTSTATUS_IF_TRUE(m_renderStreamEngine == nullptr, STATUS_UNSUCCESSFUL);
         RETURN_NTSTATUS_IF_TRUE(deviceIndex >= m_numOfOutputDevices, STATUS_INVALID_PARAMETER);
         RETURN_NTSTATUS_IF_TRUE(m_renderStreamEngine[deviceIndex] != nullptr, STATUS_UNSUCCESSFUL);
-        m_renderStreamEngine[deviceIndex] = streamEngine;
+        InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&m_renderStreamEngine[deviceIndex]), streamEngine);
     }
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
@@ -3314,7 +3314,8 @@ AudioIsochronousEngine::StreamReleaseHardware(
         RETURN_NTSTATUS_IF_TRUE(deviceIndex >= m_numOfInputDevices, STATUS_INVALID_PARAMETER);
         if (m_captureStreamEngine[deviceIndex] == streamEngine)
         {
-            m_captureStreamEngine[deviceIndex] = nullptr;
+            InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&m_captureStreamEngine[deviceIndex]), nullptr);
+            WaitForMixingPass();
         }
     }
     else
@@ -3323,7 +3324,8 @@ AudioIsochronousEngine::StreamReleaseHardware(
         RETURN_NTSTATUS_IF_TRUE(deviceIndex >= m_numOfOutputDevices, STATUS_INVALID_PARAMETER);
         if (m_renderStreamEngine[deviceIndex] == streamEngine)
         {
-            m_renderStreamEngine[deviceIndex] = nullptr;
+            InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&m_renderStreamEngine[deviceIndex]), nullptr);
+            WaitForMixingPass();
         }
     }
 
@@ -4609,6 +4611,9 @@ NTSTATUS AudioIsochronousEngine::StartAsioStream(
         AcquireAsioWaitLock();
         if (m_asioBufferObject != nullptr)
         {
+            // The mixing thread leaves the positions alone while the buffer isn't ready.
+            m_asioBufferObject->ClearReady();
+            WaitForMixingPass();
             m_asioBufferObject->ResetPositions();
         }
         ReleaseAsioWaitLock();
@@ -4697,6 +4702,7 @@ NTSTATUS AudioIsochronousEngine::StopAsioStream(
             if (m_asioBufferObject != nullptr)
             {
                 m_asioBufferObject->ClearReady();
+                WaitForMixingPass();
             }
             ReleaseAsioWaitLock();
         }
@@ -4726,7 +4732,8 @@ NTSTATUS AudioIsochronousEngine::SetAsioBuffer(
     ULONG         playBufferOffset
 )
 {
-    NTSTATUS status = STATUS_SUCCESS;
+    NTSTATUS           status = STATUS_SUCCESS;
+    AsioBufferObject * asioBufferObject = nullptr;
 
     PAGED_CODE();
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
@@ -4738,16 +4745,23 @@ NTSTATUS AudioIsochronousEngine::SetAsioBuffer(
     IF_TRUE_ACTION_JUMP(m_asioOwner != fileObject, status = STATUS_ACCESS_DENIED;, Exit_BeforeWaitLockRelease);
     IF_TRUE_ACTION_JUMP(m_asioBufferObject != nullptr, status = STATUS_DEVICE_BUSY;, Exit_BeforeWaitLockRelease);
 
-    m_asioBufferObject = AsioBufferObject::Create(m_deviceContext, this);
-    IF_TRUE_ACTION_JUMP(m_asioBufferObject == nullptr, status = STATUS_INSUFFICIENT_RESOURCES, Exit_BeforeWaitLockRelease);
+    asioBufferObject = AsioBufferObject::Create(m_deviceContext, this);
+    IF_TRUE_ACTION_JUMP(asioBufferObject == nullptr, status = STATUS_INSUFFICIENT_RESOURCES, Exit_BeforeWaitLockRelease);
 
-    status = m_asioBufferObject->SetBuffer(is32bitProcess, recBufferLength, recBuffer, recBufferOffset, playBufferLength, playBuffer, playBufferOffset);
+    status = asioBufferObject->SetBuffer(is32bitProcess, recBufferLength, recBuffer, recBufferOffset, playBufferLength, playBuffer, playBufferOffset);
 
 Exit_BeforeWaitLockRelease:
-    if (!NT_SUCCESS(status) && (m_asioBufferObject != nullptr))
+    if (asioBufferObject != nullptr)
     {
-        delete m_asioBufferObject;
-        m_asioBufferObject = nullptr;
+        if (NT_SUCCESS(status))
+        {
+            // Publish it only now that it is complete.
+            InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&m_asioBufferObject), asioBufferObject);
+        }
+        else
+        {
+            delete asioBufferObject;
+        }
     }
 
     ReleaseAsioWaitLock();
@@ -4773,9 +4787,13 @@ NTSTATUS AudioIsochronousEngine::UnsetAsioBuffer(
 
     if (m_asioBufferObject != nullptr)
     {
-        status = m_asioBufferObject->UnsetBuffer();
-        delete m_asioBufferObject;
-        m_asioBufferObject = nullptr;
+        // The memory belongs to the application, so it can't be unlocked before the mixing thread is done with it.
+        AsioBufferObject * const asioBufferObject = m_asioBufferObject;
+        InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&m_asioBufferObject), nullptr);
+        WaitForMixingPass();
+
+        status = asioBufferObject->UnsetBuffer();
+        delete asioBufferObject;
     }
     else
     {
@@ -5164,9 +5182,13 @@ NTSTATUS AudioIsochronousEngine::ReleaseAsioResources()
     AcquireAsioWaitLock();
     if (m_asioBufferObject != nullptr)
     {
-        status = m_asioBufferObject->UnsetBuffer();
-        delete m_asioBufferObject;
-        m_asioBufferObject = nullptr;
+        // The memory belongs to the application, so it can't be unlocked before the mixing thread is done with it.
+        AsioBufferObject * const asioBufferObject = m_asioBufferObject;
+        InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(&m_asioBufferObject), nullptr);
+        WaitForMixingPass();
+
+        status = asioBufferObject->UnsetBuffer();
+        delete asioBufferObject;
     }
     ReleaseAsioWaitLock();
 
@@ -5236,6 +5258,56 @@ NTSTATUS AudioIsochronousEngine::ActivateAudioInterfaceWithStreamStopped(
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_MULTICLIENT, " - start counter asio %ld, start counter acx audio %ld, start counter iso stream %ld", m_startCounterAsio, m_startCounterWdmAudio, m_startCounterIsoStream);
 
     return status;
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+void AudioIsochronousEngine::BeginMixingPass()
+{
+    // A full barrier: the pass is visible before the mixing thread reads any published pointer.
+    const LONG pass = InterlockedIncrement(&m_mixingPass);
+    ASSERT((pass & 1) != 0);
+    UNREFERENCED_PARAMETER(pass);
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+void AudioIsochronousEngine::EndMixingPass()
+{
+    const LONG pass = InterlockedIncrement(&m_mixingPass);
+    ASSERT((pass & 1) == 0);
+    UNREFERENCED_PARAMETER(pass);
+}
+
+_Use_decl_annotations_
+PAGED_CODE_SEG
+void AudioIsochronousEngine::WaitForMixingPass()
+{
+    PAGED_CODE();
+
+    // The caller's changes are visible before the pass is read. A pass that starts later sees them.
+    KeMemoryBarrier();
+
+    const LONG pass = ReadAcquire(&m_mixingPass);
+    if ((pass & 1) == 0)
+    {
+        return;
+    }
+
+    // A pass normally takes less than 50 us, so it is usually over before the first sleep.
+    for (ULONG spin = 0; ReadAcquire(&m_mixingPass) == pass; ++spin)
+    {
+        if (spin < 1000)
+        {
+            YieldProcessor();
+        }
+        else
+        {
+            LARGE_INTEGER interval;
+            interval.QuadPart = -1000LL; // 100 us
+            KeDelayExecutionThread(KernelMode, FALSE, &interval);
+        }
+    }
 }
 
 _Use_decl_annotations_
@@ -5333,7 +5405,7 @@ NONPAGED_CODE_SEG
 AsioBufferObject *
 AudioIsochronousEngine::GetAsioBufferObject() const noexcept
 {
-    return m_asioBufferObject;
+    return static_cast<AsioBufferObject *>(ReadPointerAcquire(reinterpret_cast<PVOID const volatile *>(&m_asioBufferObject)));
 }
 
 _Use_decl_annotations_
@@ -5359,7 +5431,7 @@ AudioIsochronousEngine::GetCaptureStreamEngine(
 {
     if (deviceIndex < m_numOfInputDevices)
     {
-        return m_captureStreamEngine[deviceIndex];
+        return static_cast<CStreamEngine *>(ReadPointerAcquire(reinterpret_cast<PVOID const volatile *>(&m_captureStreamEngine[deviceIndex])));
     }
     return nullptr;
 }
@@ -5373,7 +5445,7 @@ AudioIsochronousEngine::GetRenderStreamEngine(
 {
     if (deviceIndex < m_numOfOutputDevices)
     {
-        return m_renderStreamEngine[deviceIndex];
+        return static_cast<CStreamEngine *>(ReadPointerAcquire(reinterpret_cast<PVOID const volatile *>(&m_renderStreamEngine[deviceIndex])));
     }
     return nullptr;
 }

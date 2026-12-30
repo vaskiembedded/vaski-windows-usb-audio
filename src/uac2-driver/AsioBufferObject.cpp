@@ -420,7 +420,7 @@ AsioBufferObject::UnsetBuffer()
     PAGED_CODE();
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_ASIO, "%!FUNC! Entry");
 
-    m_isReady = false;
+    InterlockedExchange(&m_isReady, FALSE);
     systemAddress = m_recHeader;
     UnlockAndFreeSystemAddress(m_recMdl, m_recMdlLocked, systemAddress);
     m_recHeader = nullptr;
@@ -471,7 +471,7 @@ PAGED_CODE_SEG
 bool AsioBufferObject::IsRecBufferReady() const
 {
     PAGED_CODE();
-    return m_isReady && (m_recHeader != nullptr) && (m_playHeader != nullptr);
+    return (ReadAcquire(&m_isReady) != FALSE) && (m_recHeader != nullptr) && (m_playHeader != nullptr);
 }
 
 _Use_decl_annotations_
@@ -1005,7 +1005,7 @@ void AsioBufferObject::SetReady()
 {
     PAGED_CODE();
 
-    m_isReady = true;
+    InterlockedExchange(&m_isReady, TRUE);
 }
 
 _Use_decl_annotations_
@@ -1014,7 +1014,7 @@ void AsioBufferObject::ClearReady()
 {
     PAGED_CODE();
 
-    m_isReady = false;
+    InterlockedExchange(&m_isReady, FALSE);
 }
 
 _Use_decl_annotations_

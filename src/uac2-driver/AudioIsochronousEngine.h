@@ -791,6 +791,30 @@ class AudioIsochronousEngine
         _In_ WDFFILEOBJECT fileObject
     );
 
+    //
+    // The mixing thread takes no wait locks, so a thread that is preempted while it opens or closes a stream can't hold up
+    // the audio. Between BeginMixingPass and EndMixingPass it uses the ASIO buffer object, the stream engines and the RT
+    // packets that are published at that time. To take one of these back, unpublish it (set its pointer to null), then call
+    // WaitForMixingPass. After that the mixing thread no longer uses it, and it can be changed or freed.
+    //
+    // The wait locks below only serialize the threads that publish and unpublish.
+    //
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void
+    BeginMixingPass();
+
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void
+    EndMixingPass();
+
+    // Must not be called by the mixing thread.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void
+    WaitForMixingPass();
+
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
     void
@@ -847,7 +871,7 @@ class AudioIsochronousEngine
 
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
-    AsioBufferObject * GetAsioBufferObject() const noexcept;
+    AsioBufferObject * GetAsioBufferObject() const noexcept; // See GetRenderStreamEngine
 
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
@@ -857,18 +881,16 @@ class AudioIsochronousEngine
     NONPAGED_CODE_SEG
     StreamObject * GetStreamObject() const noexcept;
 
-    // Caller must hold m_streamEngineWaitLock while calling this method and while dereferencing the returned pointer.
+    // Only for the mixing thread. The result is valid until the end of the mixing pass, and can change to null meanwhile.
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
-    _Requires_lock_held_(m_streamEngineWaitLock)
     CStreamEngine * GetRenderStreamEngine(
         _In_range_(0, m_numOfOutputDevices - 1) ULONG deviceIndex
     ) const noexcept;
 
-    // Caller must hold m_streamEngineWaitLock while calling this method and while dereferencing the returned pointer.
+    // Only for the mixing thread. The result is valid until the end of the mixing pass, and can change to null meanwhile.
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
-    _Requires_lock_held_(m_streamEngineWaitLock)
     CStreamEngine * GetCaptureStreamEngine(
         _In_range_(0, m_numOfInputDevices - 1) ULONG deviceIndex
     ) const noexcept;
@@ -1190,6 +1212,7 @@ class AudioIsochronousEngine
     WDFMEMORY                      m_captureStreamEngineMemory{};
     ULONG                          m_numOfInputDevices{0};
     ULONG                          m_numOfOutputDevices{0};
+    volatile LONG                  m_mixingPass{0}; // Odd during a mixing pass
     WDFWAITLOCK                    m_asioWaitLock{nullptr};
     WDFWAITLOCK                    m_streamWaitLock{nullptr};
     WDFWAITLOCK                    m_streamEngineWaitLock{nullptr};
@@ -1212,6 +1235,28 @@ class AudioIsochronousEngine
     WCHAR                          m_outputAsioChannelName[UAC_MAX_ASIO_CHANNEL][UAC_MAX_CHANNEL_NAME_LENGTH]{};
     ACXCIRCUIT                     m_renderCircuit{nullptr};
     ACXCIRCUIT                     m_captureCircuit{nullptr};
+};
+
+// Marks the enclosing scope as a mixing pass. See AudioIsochronousEngine::BeginMixingPass.
+class MixingPass
+{
+  public:
+    explicit MixingPass(AudioIsochronousEngine * audioIsochronousEngine)
+        : m_audioIsochronousEngine(audioIsochronousEngine)
+    {
+        m_audioIsochronousEngine->BeginMixingPass();
+    }
+
+    ~MixingPass()
+    {
+        m_audioIsochronousEngine->EndMixingPass();
+    }
+
+    MixingPass(const MixingPass &) = delete;
+    MixingPass & operator=(const MixingPass &) = delete;
+
+  private:
+    AudioIsochronousEngine * const m_audioIsochronousEngine;
 };
 
 #endif
