@@ -11,7 +11,7 @@ $installerProjectFolder = $sourceRoot + "installer\"
 
 $asioSolution = $sourceRoot + "uac2-asio\USBAsio.sln"
 $acxSolution =  $sourceRoot + "uac2-driver\USBAudioAcxDriver.sln"
-$controlPanelSolution =  $sourceRoot + "asio-control-panel\USBAsioControlPanel.sln"
+$controlPanelSolution =  $sourceRoot + "uac2-control-panel\VaskiUSBAsioControlPanel.sln"
 $installerProject = $installerProjectFolder + "asio-installer.sln"
 
 
@@ -104,17 +104,15 @@ foreach($configuration in $configurations)
     }
     Write-Host
 
-    # build ASIO Control Panel dialog for x64 and Arm64
-
-    msbuild.exe -t:restore $controlPanelSolution -p:RestorePackagesConfig=true
+    # build the settings program for x64 and Arm64
 
     foreach($controlPanelPlatform in ("x64", "Arm64"))
     {
         Write-Host "Building Control Panel:  $configuration|$controlPanelPlatform"
         msbuild.exe -p:Platform=$controlPanelPlatform -p:Configuration=$configuration -verbosity:normal -target:Rebuild $controlPanelSolution
 
-        # this is where the ASIO files (dll, pdb) are output to
-        $controlPanelOutputFolder = "$vsfilesFolderOut\USBAsioControlPanel\$controlPanelPlatform\$configuration\"
+        # this is where the settings program (exe, pdb) is output to
+        $controlPanelOutputFolder = "$vsfilesFolderOut\uac2-control-panel\$controlPanelPlatform\$configuration\"
         Write-Host $controlPanelOutputFolder
 
         # ensure the destination folders exist. We need to map the destination folder
@@ -128,8 +126,6 @@ foreach($configuration in $configurations)
         Copy-Item -Path "$controlPanelOutputFolder*" -Destination $stagingTargetFolder -Recurse
 
         Write-Host
-
-        #Copy-Item -Path "$sourceRoot\USBAsioControlPanel\USBAsioControlPanel.exe" -Destination $stagingTargetFolder
     }
 
     # build installers

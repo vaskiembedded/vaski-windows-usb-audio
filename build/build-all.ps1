@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Builds, stages, signs and packages the Low-Latency Audio preview: the USB Audio 2.0 driver, the
-    ASIO driver and its control panel, the Low-Latency Audio Driver Selector, and the installer
+    ASIO driver and its settings program, the Low-Latency Audio Driver Selector, and the installer
     that carries all of them.
 
 .DESCRIPTION
@@ -11,7 +11,7 @@
     runtime and the Windows App Runtime, then one .msi with:
 
       - the ASIO driver (VaskiUSBAsio.dll) and the registry entries music apps find it by
-      - the ASIO control panel, in the same folder, because the ASIO driver starts it from there
+      - the settings program, in the same folder, because the ASIO driver starts it from there
       - the Low-Latency Audio Driver Selector, where the customer chooses which devices use the
         low-latency driver
       - the low-latency driver package, which the installer adds to the driver store without
@@ -42,7 +42,7 @@
       Asio       Build src\uac2-asio\USBAsio.sln for x64, and for Arm64EC, which produces the
                  Arm64X DLL the Arm64 installer carries. Needs the Steinberg ASIO SDK in
                  src\uac2-asio\asio.
-      Apps       Build the ASIO control panel and the Driver Selector.
+      Apps       Build the settings program and the Driver Selector.
       Stage      Copy everything the installer carries into build\staging\installer\<platform>
                  and check it. With -Sign, sign the binaries there.
       Setup      Download the runtime installers if they're missing, then build the custom
@@ -165,7 +165,7 @@ $SignScript = Join-Path $PSScriptRoot 'sign-files.ps1'
 
 $DriverSolution = Join-Path $SourceRoot 'uac2-driver\USBAudioAcxDriver.sln'
 $AsioSolution = Join-Path $SourceRoot 'uac2-asio\USBAsio.sln'
-$ControlPanelSolution = Join-Path $SourceRoot 'asio-control-panel\USBAsioControlPanel.sln'
+$ControlPanelSolution = Join-Path $SourceRoot 'uac2-control-panel\VaskiUSBAsioControlPanel.sln'
 $SelectorSolution = Join-Path $SourceRoot 'driver-selector\LowLatencyDriverSelector.sln'
 $InstallerFolder = Join-Path $SourceRoot 'installers\low-latency-audio-installer'
 $CustomActionsProject = Join-Path $InstallerFolder 'custom-actions\LowLatencyAudioSetupActions.vcxproj'
@@ -173,12 +173,8 @@ $BAFunctionsProject = Join-Path $InstallerFolder 'ba-functions\LowLatencyAudioBA
 $BundleProject = Join-Path $InstallerFolder 'bundle\LowLatencyAudioBundle.wixproj'
 $BrandingFile = Join-Path $InstallerFolder 'Branding.wxi'
 
-# The two WinUI apps install into one folder, so they must be built against the same Windows App
-# SDK. Both of these files name the version, and the runtime installer the bundle carries follows it.
-$AppPackagesConfigs = @(
-    (Join-Path $SourceRoot 'asio-control-panel\packages.config'),
-    (Join-Path $SourceRoot 'driver-selector\packages.config')
-)
+# Names the Windows App SDK version. The runtime installer the bundle carries follows it.
+$SelectorPackagesConfig = Join-Path $SourceRoot 'driver-selector\packages.config'
 
 # Set by the driver project.
 $DriverInfName = 'USBAudio2-ACX.inf'
@@ -187,7 +183,7 @@ $DriverCatName = 'USBAudio2-ACX.cat'
 $DriverProjectName = 'USBAudioAcxDriver'
 
 # Files the two apps both carry. They have to be byte for byte the same.
-$SharedAppFiles = @('Microsoft.WindowsAppRuntime.Bootstrap.dll', 'Microsoft.Web.WebView2.Core.dll')
+$SelectorSdkFiles = @('Microsoft.WindowsAppRuntime.Bootstrap.dll', 'Microsoft.Web.WebView2.Core.dll')
 
 # The signer of every driver Microsoft signs through attestation.
 $AttestationSigner = 'Microsoft Windows Hardware Compatibility Publisher'
@@ -549,7 +545,7 @@ function Invoke-CleanTarget {
     $projects = @(
         $DriverProjectName,
         'USBAsio',
-        'USBAsioControlPanel',
+        'uac2-control-panel',
         'LowLatencyDriverSelector',
         'LowLatencyAudioSetupActions',
         'LowLatencyAudioBAFunctions',
@@ -683,7 +679,6 @@ function Invoke-AppsTarget {
     $versionProperties = Get-VersionProperties -Version $Version
 
     foreach ($buildPlatform in $Platforms) {
-        Invoke-PackagesConfigRestore -Solution $ControlPanelSolution -BuildPlatform $buildPlatform
         Invoke-MSBuild -Project $ControlPanelSolution -BuildPlatform $buildPlatform
 
         Invoke-PackagesConfigRestore -Solution $SelectorSolution -BuildPlatform $buildPlatform
@@ -725,7 +720,6 @@ function Invoke-StageTarget {
         }
 
         $app = New-Item (Join-Path $root 'app') -ItemType Directory -Force
-        $assets = New-Item (Join-Path $app 'Assets') -ItemType Directory -Force
         $driver = New-Item (Join-Path $root 'driver') -ItemType Directory -Force
         $symbols = New-Item (Join-Path $root 'symbols') -ItemType Directory -Force
 
@@ -736,50 +730,27 @@ function Invoke-StageTarget {
         Copy-Required -Source (Join-Path $asioOut 'VaskiUSBAsio.dll') -DestinationFolder $app
         Copy-Symbols -SourceFolder $asioOut -Name 'VaskiUSBAsio' -DestinationFolder $symbols
 
-        # The ASIO control panel. Its About page loads an image from Assets on disk.
-        $controlPanelOut = Join-Path $OutRoot "USBAsioControlPanel\$buildPlatform\$Configuration"
+        # The settings program.
+        $controlPanelOut = Join-Path $OutRoot "uac2-control-panel\$buildPlatform\$Configuration"
 
-        foreach ($name in @('USBAsioControlPanel.exe', 'USBAsioControlPanel.pri') + $SharedAppFiles) {
-            Copy-Required -Source (Join-Path $controlPanelOut $name) -DestinationFolder $app
-        }
-
-        $controlPanelAssets = Join-Path $controlPanelOut 'Assets'
-        if (-not (Test-Path $controlPanelAssets)) {
-            throw "Missing build output: $controlPanelAssets"
-        }
-        Copy-Item (Join-Path $controlPanelAssets '*') -Destination $assets -Recurse -Force
-        Copy-Symbols -SourceFolder $controlPanelOut -Name 'USBAsioControlPanel' -DestinationFolder $symbols
+        Copy-Required -Source (Join-Path $controlPanelOut 'VaskiUSBAsioControlPanel.exe') -DestinationFolder $app
+        Copy-Symbols -SourceFolder $controlPanelOut -Name 'VaskiUSBAsioControlPanel' -DestinationFolder $symbols
 
         # The Driver Selector.
         $selectorOut = Join-Path $OutRoot "LowLatencyDriverSelector\$buildPlatform\$Configuration"
 
-        foreach ($name in @('LowLatencyDriverSelector.exe', 'LowLatencyDriverSelector.pri')) {
+        foreach ($name in @('LowLatencyDriverSelector.exe', 'LowLatencyDriverSelector.pri') + $SelectorSdkFiles) {
             Copy-Required -Source (Join-Path $selectorOut $name) -DestinationFolder $app
         }
         Copy-Symbols -SourceFolder $selectorOut -Name 'LowLatencyDriverSelector' -DestinationFolder $symbols
 
-        # Both apps carry these. The install folder holds one copy, so they have to match.
-        foreach ($name in $SharedAppFiles) {
-            $selectorCopy = Join-Path $selectorOut $name
-
-            if (-not (Test-Path $selectorCopy)) {
-                throw "Missing build output: $selectorCopy"
-            }
-
-            if ((Get-FileHash $selectorCopy).Hash -ne (Get-FileHash (Join-Path $app $name)).Hash) {
-                throw "The ASIO control panel and the Driver Selector carry different copies of $name. They install into one folder, so build both against the same Windows App SDK packages."
-            }
-        }
-
-        foreach ($pri in @('USBAsioControlPanel.pri', 'LowLatencyDriverSelector.pri')) {
-            Assert-XamlInPri -PriPath (Join-Path $app $pri)
-        }
+        Assert-XamlInPri -PriPath (Join-Path $app 'LowLatencyDriverSelector.pri')
 
         if (Test-Path (Join-Path $app 'resources.pri')) {
-            throw 'A resources.pri was staged. Unpackaged apps load resources.pri before their own <exe name>.pri, so both apps would load it.'
+            throw 'A resources.pri was staged. Unpackaged apps load resources.pri before their own <exe name>.pri.'
         }
 
-        foreach ($binary in @('VaskiUSBAsio.dll', 'USBAsioControlPanel.exe', 'LowLatencyDriverSelector.exe')) {
+        foreach ($binary in @('VaskiUSBAsio.dll', 'VaskiUSBAsioControlPanel.exe', 'LowLatencyDriverSelector.exe')) {
             Assert-Machine -Path (Join-Path $app $binary) -BuildPlatform $buildPlatform
         }
 
@@ -858,24 +829,14 @@ function Get-Dependency {
 }
 
 function Get-WindowsAppSdkVersion {
-    $versions = foreach ($config in $AppPackagesConfigs) {
-        $package = ([xml](Get-Content $config -Raw)).packages.package |
-            Where-Object { $_.id -eq 'Microsoft.WindowsAppSDK' }
+    $package = ([xml](Get-Content $SelectorPackagesConfig -Raw)).packages.package |
+        Where-Object { $_.id -eq 'Microsoft.WindowsAppSDK' }
 
-        if (-not $package) {
-            throw "$config does not reference Microsoft.WindowsAppSDK."
-        }
-
-        $package.version
+    if (-not $package) {
+        throw "$SelectorPackagesConfig does not reference Microsoft.WindowsAppSDK."
     }
 
-    $unique = @($versions | Sort-Object -Unique)
-
-    if ($unique.Count -ne 1) {
-        throw "The ASIO control panel and the Driver Selector use different Windows App SDK versions ($($unique -join ', ')). They install into one folder and share its files, so update both packages.config files together."
-    }
-
-    return $unique[0]
+    return $package.version
 }
 
 function Invoke-SetupTarget {

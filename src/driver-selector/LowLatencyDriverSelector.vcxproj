@@ -1,10 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <!--
-    The package versions match the ASIO control panel exactly. Both apps install into the same
-    folder and share Microsoft.WindowsAppRuntime.Bootstrap.dll and Microsoft.Web.WebView2.Core.dll,
-    so update the two projects together.
-  -->
   <Import Project="packages\Microsoft.WindowsAppSDK.1.8.260508005\build\native\Microsoft.WindowsAppSDK.props" Condition="Exists('packages\Microsoft.WindowsAppSDK.1.8.260508005\build\native\Microsoft.WindowsAppSDK.props')" />
   <Import Project="packages\Microsoft.WindowsAppSDK.WinUI.1.8.260505002\build\native\Microsoft.WindowsAppSDK.WinUI.props" Condition="Exists('packages\Microsoft.WindowsAppSDK.WinUI.1.8.260505002\build\native\Microsoft.WindowsAppSDK.WinUI.props')" />
   <Import Project="packages\Microsoft.WindowsAppSDK.Widgets.1.8.251231004\build\native\Microsoft.WindowsAppSDK.Widgets.props" Condition="Exists('packages\Microsoft.WindowsAppSDK.Widgets.1.8.251231004\build\native\Microsoft.WindowsAppSDK.Widgets.props')" />
@@ -41,9 +36,8 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKBootstrapAutoInitializeOptions_OnNoMatch_ShowUI>true</WindowsAppSDKBootstrapAutoInitializeOptions_OnNoMatch_ShowUI>
     <!--
-      Keep the default $(TargetName).pri. The ASIO control panel installs into the same folder
-      with USBAsioControlPanel.pri, and an unpackaged app only falls back to <exe name>.pri when
-      there is no resources.pri, so neither app may produce a resources.pri.
+      Keep the default $(TargetName).pri. An unpackaged app only falls back to <exe name>.pri when
+      there is no resources.pri, so this app may not produce a resources.pri.
     -->
   </PropertyGroup>
   <PropertyGroup Label="Version">

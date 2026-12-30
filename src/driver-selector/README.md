@@ -59,10 +59,7 @@ The app writes ETW events to the provider `Microsoft.LowLatencyAudio.DriverSelec
 
 Open [LowLatencyDriverSelector.sln](LowLatencyDriverSelector.sln) in Visual Studio 2022 or later and build x64 or ARM64. NuGet restores the packages the first time. To build it the way a release does, run `build\build-all.ps1 -Target Apps` from the repository root.
 
-The app installs into the same folder as the ASIO control panel. That works because:
-
-- both apps use the same Windows App SDK packages, so the `Microsoft.WindowsAppRuntime.Bootstrap.dll` and `Microsoft.Web.WebView2.Core.dll` they each carry are the same file. Update `packages.config` in both projects together. `build-all.ps1` stops if the two copies differ.
-- each app keeps its strings and its compiled XAML inside its own `<exe name>.pri`. Neither may produce a `resources.pri`, because both apps would load it. `build-all.ps1` checks this too.
+The app installs into the same folder as the settings program. It keeps its strings and its compiled XAML inside its own `LowLatencyDriverSelector.pri` and may not produce a `resources.pri`. `build-all.ps1` checks this.
 
 ## Known limitations
 

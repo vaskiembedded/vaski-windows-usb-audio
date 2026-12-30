@@ -6,8 +6,8 @@
     StagingFolder, CustomActionsFolder and ProductVersion come from the project file, which gets
     them from build\build-all.ps1. The staging layout is:
 
-      app\      everything that installs into the product folder: the ASIO driver DLL, the ASIO
-                control panel, the Driver Selector, and the Windows App SDK files both apps share
+      app\      everything that installs into the product folder: the ASIO driver DLL, the
+                settings program, the Driver Selector, and the Windows App SDK files it uses
       driver\   the low-latency driver package: its INF, .sys and catalog
 
     The driver package is signed by Microsoft through attestation signing. Stage it from the
@@ -85,7 +85,6 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="$(var.InstallFolderName)">
-        <Directory Id="ASSETSFOLDER" Name="Assets" />
         <Directory Id="DRIVERFOLDER" Name="Driver" />
       </Directory>
     </StandardDirectory>
@@ -97,12 +96,7 @@
     <!-- ============================== Files ============================== -->
 
     <!--
-      The ASIO control panel and the Driver Selector share this folder. That works because each
-      keeps its resources and its compiled XAML in its own <exe name>.pri, and because the Windows
-      App SDK files they both carry are byte for byte the same: build-all.ps1 checks both while it
-      stages.
-
-      The control panel has to sit in the same folder as VaskiUSBAsio.dll. The ASIO driver starts it
+      The settings program has to sit in the same folder as VaskiUSBAsio.dll. The ASIO driver starts it
       from there when a music app asks for its control panel.
     -->
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
@@ -127,10 +121,7 @@
       </Component>
 
       <Component>
-        <File Id="ControlPanelExe" Source="$(var.AppStagingFolder)\USBAsioControlPanel.exe" Name="VaskiUSBAsioControlPanel.exe" KeyPath="yes" />
-      </Component>
-      <Component>
-        <File Id="ControlPanelPri" Source="$(var.AppStagingFolder)\USBAsioControlPanel.pri" Name="VaskiUSBAsioControlPanel.pri" KeyPath="yes" />
+        <File Id="ControlPanelExe" Source="$(var.AppStagingFolder)\VaskiUSBAsioControlPanel.exe" KeyPath="yes" />
       </Component>
 
       <Component>
@@ -140,18 +131,13 @@
         <File Id="DriverSelectorPri" Source="$(var.AppStagingFolder)\LowLatencyDriverSelector.pri" KeyPath="yes" />
       </Component>
 
-      <!-- shared by both apps -->
+      <!-- used by the Driver Selector -->
       <Component>
         <File Id="WindowsAppRuntimeBootstrapDll" Source="$(var.AppStagingFolder)\Microsoft.WindowsAppRuntime.Bootstrap.dll" KeyPath="yes" />
       </Component>
       <Component>
         <File Id="WebView2CoreDll" Source="$(var.AppStagingFolder)\Microsoft.Web.WebView2.Core.dll" KeyPath="yes" />
       </Component>
-    </ComponentGroup>
-
-    <!-- The control panel loads its About page image from Assets on disk. -->
-    <ComponentGroup Id="ControlPanelAssets" Directory="ASSETSFOLDER">
-      <Files Include="$(var.AppStagingFolder)\Assets\**" />
     </ComponentGroup>
 
     <!-- The whole driver package, whatever files it has. The custom actions add it to the driver
@@ -185,7 +171,6 @@
 
     <Feature Id="LowLatencyAudio" Title="$(var.ProductName)" Level="1">
       <ComponentGroupRef Id="AppFiles" />
-      <ComponentGroupRef Id="ControlPanelAssets" />
       <ComponentGroupRef Id="DriverPackageFiles" />
       <ComponentRef Id="StartMenuShortcuts" />
     </Feature>

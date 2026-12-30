@@ -1,6 +1,6 @@
 # Low-Latency Audio installer
 
-This folder builds the installer that puts the low-latency USB Audio 2.0 driver, the ASIO driver, the ASIO control panel and the Low-Latency Audio Driver Selector on a customer's PC. There is one installer for x64 PCs and one for Arm64 PCs. The driver supports USB Audio 2.0 devices only, not USB Audio 1.0.
+This folder builds the installer that puts the low-latency USB Audio 2.0 driver, the ASIO driver, the settings program and the Low-Latency Audio Driver Selector on a customer's PC. There is one installer for x64 PCs and one for Arm64 PCs. The driver supports USB Audio 2.0 devices only, not USB Audio 1.0.
 
 The older installer in `src\installer` is for developers and is left as it is. This installer removes an installed copy of it.
 
@@ -8,18 +8,18 @@ The older installer in `src\installer` is for developers and is left as it is. T
 
 Each installer is a bundle, `LowLatencyAudioSetup.exe`. It runs three packages in order:
 
-1. **The Visual C++ runtime.** The two apps need it. The ASIO driver and the installer's own custom actions link the runtime in, so they don't.
-2. **The Windows App Runtime**, the version the two apps are built against.
+1. **The Visual C++ runtime.** The Driver Selector needs it. The ASIO driver, the settings program and the installer's own custom actions link the runtime in, so they don't.
+2. **The Windows App Runtime**, the version the Driver Selector is built against.
 3. **`LowLatencyAudio.msi`**, which installs:
 
 | What | Where |
 | --- | --- |
 | `VaskiUSBAsio.dll`, the ASIO driver, and the registry entries music apps find it by | `Program Files\Low-Latency Audio` |
-| `VaskiUSBAsioControlPanel.exe` and `.pri`, plus its `Assets` folder | the same folder, because the ASIO driver starts the control panel from there |
+| `VaskiUSBAsioControlPanel.exe`, the settings program | the same folder, because the ASIO driver starts it from there |
 | `LowLatencyDriverSelector.exe` and `.pri` | the same folder |
-| `Microsoft.WindowsAppRuntime.Bootstrap.dll` and `Microsoft.Web.WebView2.Core.dll`, shared by both apps | the same folder |
+| `Microsoft.WindowsAppRuntime.Bootstrap.dll` and `Microsoft.Web.WebView2.Core.dll`, used by the Driver Selector | the same folder |
 | The driver package: `USBAudio2-ACX.inf`, `.sys` and `.cat` | `Program Files\Low-Latency Audio\Driver`, and the Windows driver store |
-| Start menu shortcuts for the Driver Selector and the ASIO control panel | a Start menu folder |
+| Start menu shortcuts for the Driver Selector and the settings program | a Start menu folder |
 
 The folder and shortcut names come from [low-latency-audio-installer/Branding.wxi](low-latency-audio-installer/Branding.wxi).
 
@@ -84,7 +84,7 @@ cd build
 | `Driver` | Builds the driver. Needs the Windows Driver Kit. |
 | `DriverCab` | Puts each platform's driver into a .cab to submit for attestation signing |
 | `Asio` | Builds the ASIO driver for x64, and for Arm64EC, which produces the Arm64X DLL. Needs Steinberg ASIO SDK 2.3.5 or later in `src\uac2-asio\asio`. |
-| `Apps` | Builds the ASIO control panel and the Driver Selector |
+| `Apps` | Builds the settings program and the Driver Selector |
 | `Stage` | Copies everything into `build\staging\installer\<platform>` and checks it |
 | `Setup` | Downloads the two runtime installers if needed, then builds the custom actions, the .msi and the bundle |
 | `Release` | Copies the installers and symbols into `build\release\<version>` |
