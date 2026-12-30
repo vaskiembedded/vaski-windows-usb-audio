@@ -1,6 +1,6 @@
 # Vaski Windows USB Audio
 
-A low-latency USB Audio Class 2 (UAC2) driver for Windows, with an ASIO driver for music applications. It supports Windows 10 version 2004 and later, and the Rodec MX Modular mixer.
+A low-latency USB Audio Class 2 (UAC2) driver for Windows, with an ASIO driver for music applications. It supports Windows 10 version 2004 and later, and the Rodec MX Modular and Rodec One.
 
 It is based on the [Microsoft Low-Latency Audio driver](https://github.com/microsoft/low-latency-audio).
 

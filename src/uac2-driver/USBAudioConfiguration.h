@@ -2534,6 +2534,12 @@ class USBAudioInterfaceInfo
         _Out_ UCHAR & numOfChannels
     );
 
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    bool HasAllChannels(
+        _In_ USBAudioStreamInterface * usbAudioStreamInterface
+    );
+
 #if 0
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG

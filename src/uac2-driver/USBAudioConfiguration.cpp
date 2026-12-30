@@ -6563,7 +6563,7 @@ USBAudioInterfaceInfo::GetMaxSupportedValidBitsPerSample(
 
     for (auto & usbAudioInterface : m_usbAudioAlternateInterfaces)
     {
-        if ((usbAudioInterface != nullptr) && ((USBAudioStreamInterface *)usbAudioInterface)->IsInterfaceSupportingFormats() && usbAudioInterface->IsSupportDirection(isInput) && ((USBAudioStreamInterface *)usbAudioInterface)->IsValidAudioDataFormat(desiredFormatType, desiredFormat))
+        if ((usbAudioInterface != nullptr) && ((USBAudioStreamInterface *)usbAudioInterface)->IsInterfaceSupportingFormats() && HasAllChannels(usbAudioInterface) && usbAudioInterface->IsSupportDirection(isInput) && ((USBAudioStreamInterface *)usbAudioInterface)->IsValidAudioDataFormat(desiredFormatType, desiredFormat))
         {
             currentMaxSupportedValidBitsPerSample = ((USBAudioStreamInterface *)usbAudioInterface)->GetMaxSupportedValidBitsPerSample();
             currentMaxSupportedBytesPerSample = ((USBAudioStreamInterface *)usbAudioInterface)->GetMaxSupportedBytesPerSample();
@@ -6609,7 +6609,7 @@ USBAudioInterfaceInfo::GetNearestSupportedValidBitsPerSamples(
 
     for (auto & usbAudioInterface : m_usbAudioAlternateInterfaces)
     {
-        if ((usbAudioInterface != nullptr) && ((USBAudioStreamInterface *)usbAudioInterface)->IsInterfaceSupportingFormats() && usbAudioInterface->IsSupportDirection(isInput) && ((USBAudioStreamInterface *)usbAudioInterface)->IsValidAudioDataFormat(desiredFormatType, desiredFormat))
+        if ((usbAudioInterface != nullptr) && ((USBAudioStreamInterface *)usbAudioInterface)->IsInterfaceSupportingFormats() && HasAllChannels(usbAudioInterface) && usbAudioInterface->IsSupportDirection(isInput) && ((USBAudioStreamInterface *)usbAudioInterface)->IsValidAudioDataFormat(desiredFormatType, desiredFormat))
         {
             ULONG validBitsPerSample = ((USBAudioStreamInterface *)usbAudioInterface)->GetValidBitsPerSample();
             ULONG bytesPerSample = ((USBAudioStreamInterface *)usbAudioInterface)->GetBytesPerSample();
@@ -6739,6 +6739,27 @@ bool USBAudioInterfaceInfo::GetChannels(
     return false;
 }
 
+// Whether no other alternate setting of the interface has more channels. The driver doesn't use a setting with fewer channels,
+// because the device's other inputs or outputs would be silent with it.
+_Use_decl_annotations_
+PAGED_CODE_SEG
+bool USBAudioInterfaceInfo::HasAllChannels(
+    USBAudioStreamInterface * usbAudioStreamInterface
+)
+{
+    PAGED_CODE();
+
+    for (auto usbAudioInterface : m_usbAudioAlternateInterfaces)
+    {
+        if ((usbAudioInterface != nullptr) && (usbAudioInterface->GetCurrentChannels() > usbAudioStreamInterface->GetCurrentChannels()))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 _Use_decl_annotations_
 PAGED_CODE_SEG
 NTSTATUS USBAudioInterfaceInfo::RegisterUSBAudioDataFormatManager(
@@ -6754,7 +6775,10 @@ NTSTATUS USBAudioInterfaceInfo::RegisterUSBAudioDataFormatManager(
 
     for (auto usbAudioInterface : m_usbAudioAlternateInterfaces)
     {
-        usbAudioInterface->RegisterUSBAudioDataFormatManager(usbAudioDataFormatManagerIn, usbAudioDataFormatManagerOut);
+        if (HasAllChannels(usbAudioInterface))
+        {
+            usbAudioInterface->RegisterUSBAudioDataFormatManager(usbAudioDataFormatManagerIn, usbAudioDataFormatManagerOut);
+        }
     }
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DESCRIPTOR, "%!FUNC! Exit %!STATUS!", status);
@@ -6861,6 +6885,10 @@ USBAudioInterfaceInfo::SelectAlternateInterface(
                 if (!usbAudioStreamInterface->IsSupportDirection(isInput))
                 {
                     // skip interfaces that do not have a specified endpoint direction
+                    continue;
+                }
+                if (!HasAllChannels(usbAudioStreamInterface))
+                {
                     continue;
                 }
                 if (usbAudioStreamInterface->IsValidAudioDataFormat(desiredFormatType, desiredFormat))
