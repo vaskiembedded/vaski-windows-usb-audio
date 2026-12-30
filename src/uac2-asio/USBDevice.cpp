@@ -75,11 +75,10 @@ static HANDLE OpenUsbDeviceCore(
         deviceInfoData.cbSize = sizeof(deviceInfoData);
 
         success = SetupDiGetDeviceInterfaceDetail(deviceInfo, &deviceInterfaceData, nullptr, 0, &deviceInterfaceDetailDataSize, &deviceInfoData);
-        // Check for error.
-        if ((GetLastError() != ERROR_INSUFFICIENT_BUFFER) || (!deviceInterfaceDetailDataSize))
+        // An interface that goes away meanwhile must not hide the others.
+        if (success || (GetLastError() != ERROR_INSUFFICIENT_BUFFER) || (!deviceInterfaceDetailDataSize))
         {
-            SetupDiDestroyDeviceInfoList(deviceInfo);
-            break;
+            continue;
         }
 
         if (SetupDiGetDeviceRegistryProperty(deviceInfo, &deviceInfoData, SPDRP_SERVICE, nullptr, (PBYTE)serviceName, sizeof(serviceName), nullptr))

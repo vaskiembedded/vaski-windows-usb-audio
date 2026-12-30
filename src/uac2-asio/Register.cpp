@@ -228,6 +228,11 @@ HRESULT RegisterAsioDriver(
                 newregentry = true;
             }
         }
+        else
+        {
+            // An incomplete registration
+            newregentry = true;
+        }
     }
     else
     {
