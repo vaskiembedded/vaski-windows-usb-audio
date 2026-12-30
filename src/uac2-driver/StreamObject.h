@@ -278,7 +278,7 @@ class StreamObject
 
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
-    void UpdateCompletedPacket(
+    bool UpdateCompletedPacket(
         _In_ bool  isInput,
         _In_ ULONG index,
         _In_ ULONG numberOfPackets
@@ -360,9 +360,38 @@ class StreamObject
     bool
     IsTerminateStream();
 
+    // Returns false if the stream was terminated already.
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
-    void SetTerminateStream();
+    bool SetTerminateStream();
+
+    // Counts the failed transfers in a row of each direction. Returns true once there are too many of them.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    bool RecordTransferResult(
+        _In_ IsoDirection direction,
+        _In_ bool         succeeded
+    );
+
+    // Whether the stream has worked for about a second, so it isn't one that fails each time it starts.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    bool HasRunWell() const;
+
+    // Compares the bus frame a completed transfer started in with the end of the previous transfer.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void RecordStartFrame(
+        _In_ bool  isInput,
+        _In_ ULONG startFrame,
+        _In_ ULONG numberOfPackets,
+        _In_ bool  succeeded
+    );
+
+    // For a stream whose WaitForPendingRequests timed out: whether its last request has completed since.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    bool IsRundownComplete() const;
 
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
@@ -596,6 +625,37 @@ class StreamObject
         _In_ PDEVICE_CONTEXT deviceContext
     );
 
+    // Moves the output when it has slipped against the input on the bus. Returns false if the stream must restart instead.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    bool FollowFrameSlips(
+        _In_ LONGLONG           completedPackets,
+        _In_ ULONG              settlePackets,
+        _In_ ULONG              outputPacketsPerMs,
+        _In_ bool               isLeadApplied,
+        _Inout_ BUFFER_PROPERTY & outputRemainder
+    );
+
+    // Skips the input that was overwritten while the ASIO application was late, and the same time of output.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    bool SkipOverwrittenInput(
+        _In_ ULONG              inputPacketsPerIrp,
+        _In_ ULONG              numIrp,
+        _In_ ULONG              inputPacketsPerMs,
+        _In_ ULONG              outputPacketsPerMs,
+        _Inout_ BUFFER_PROPERTY & inputRemainder,
+        _Inout_ BUFFER_PROPERTY & outputRemainder
+    );
+
+    // Whether no transfer has completed for so long that the stream won't continue by itself.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    bool IsTransferOverdue(
+        _In_ ULONGLONG currentTimeUs,
+        _In_ bool      hasInputIsochronousInterface
+    );
+
     const PDEVICE_CONTEXT    m_deviceContext;
     AudioIsochronousEngine * m_audioIsochronousEngine{nullptr};
 
@@ -617,10 +677,34 @@ class StreamObject
     bool           m_feedbackStable{false};
 
     LONG m_recoverActive{0};
-    LONG m_requirePortReset{0};
-    LONG m_donePortReset{0};
 
     LONG m_isTerminateStream{(LONG) false};
+
+    static constexpr LONG c_maxFailedTransfers = 64;       // In a row, in one direction
+    static constexpr LONG c_goodTransfers = 2000;          // Of all directions together
+    static constexpr ULONGLONG c_transferOverdueUs = 1000000ULL;
+    volatile LONG         m_failedTransfers[toULONG(IsoDirection::NumOfIsoDirection)]{};
+    volatile LONG         m_succeededTransfers{0};
+    ULONGLONG             m_firstOverdueCheckUs{0ULL};
+
+    // How many ms later than expected each direction's transfers are on the bus. If completions are held up for longer than
+    // the queued transfers last, each direction continues in the first frame it can get, which may not be the same one.
+    volatile LONG         m_inputFrameSlip{0};
+    volatile LONG         m_outputFrameSlip{0};
+    ULONG                 m_inputExpectedFrame{0};
+    ULONG                 m_outputExpectedFrame{0};
+    bool                  m_isInputExpectedFrameKnown{false};
+    bool                  m_isOutputExpectedFrameKnown{false};
+    static constexpr LONG c_maxFollowedSlipMs = 2;
+    LONG                  m_outputLagMs{0}; // Output slip minus input slip that the output position allows for
+    LONG                  m_newOutputLagMs{0};
+    LONGLONG              m_newOutputLagSincePacket{0LL};
+
+    // Difference between the index of a completed transfer and the one its packet count gives, or -1.
+    LONG m_inputIndexOffset{-1};
+    LONG m_outputIndexOffset{-1};
+    LONG m_inputIndexMismatches{0};
+    LONG m_outputIndexMismatches{0};
     LONG m_isMixingEngineThreadReady{(LONG) false};
 
     LONGLONG m_inputWritePosition{0LL};

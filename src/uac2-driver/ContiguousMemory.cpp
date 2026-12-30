@@ -148,7 +148,17 @@ ContiguousMemory::Allocate(
         {
             // Cached: the mixing thread reads and writes these buffers sample by sample, and uncached access is too slow
             // for devices with many channels. The USB stack maps the MDL for DMA and keeps it coherent.
-            m_contiguousMemory[direction][index] = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(m_contiguousMemorySize[direction], lowestAcceptableAddress, highestAcceptableAddress, boundaryAddressMultiple, MmCached);
+            MEMORY_CACHING_TYPE cachingType = MmCached;
+#if defined(_M_ARM64)
+            // The mixing thread writes the output after the transfer was sent. If the USB controller of an ARM64 PC doesn't
+            // see the CPU's caches, the USB stack writes them to memory only when it is sent, so later samples might not get
+            // to the device. Writes to write-combined memory don't stay in a cache.
+            if (static_cast<IsoDirection>(direction) == IsoDirection::Out)
+            {
+                cachingType = MmWriteCombined;
+            }
+#endif
+            m_contiguousMemory[direction][index] = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(m_contiguousMemorySize[direction], lowestAcceptableAddress, highestAcceptableAddress, boundaryAddressMultiple, cachingType);
             if (m_contiguousMemory[direction][index] == nullptr)
             {
                 return STATUS_INSUFFICIENT_RESOURCES;

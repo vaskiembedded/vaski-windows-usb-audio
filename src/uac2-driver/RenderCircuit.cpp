@@ -273,7 +273,18 @@ ACX_PROPERTY_ITEM s_CircuitPropertyItems[] = {
         0,                                        // PVOID Reserved;
         0,                                        // ULONG ControlCb;
         sizeof(ULONG),                            // ULONG ValueCb;
-    }
+    },
+#ifdef UAC_TEST_FAULTS
+    {
+        &KSPROPSETID_LowLatencyAudio,             // const GUID * Set;
+        toInt(KsPropertyUACLowLatencyAudio::SetTestFault),
+        ACX_PROPERTY_ITEM_FLAG_SET,               // ULONG Flags;
+        EvtUSBAudioAcxDriverSetTestFault,         // PFN_ACX_OBJECT_PROCESS_REQUEST EvtAcxObjectProcessRequest;
+        0,                                        // PVOID Reserved;
+        0,                                        // ULONG ControlCb;
+        sizeof(ULONG),                            // ULONG ValueCb;
+    },
+#endif
 };
 
 const ULONG s_CircuitPropertyCount = ARRAYSIZE(s_CircuitPropertyItems);

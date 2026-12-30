@@ -38,6 +38,19 @@ class USBAudioStreamInterfaceGroup;
 enum class TraversalDirection;
 enum class AudioNodeKind;
 
+#ifdef UAC_TEST_FAULTS
+// Faults that can't be caused from outside, for testing how the driver recovers from them.
+enum class TestFault
+{
+    HoldUpCompletion, // For that many ms, 20 at most
+    FailStart,
+    FailTransfer,
+    TransferOverdue,
+    StopTimeout, // The first one lets a stop time out, the others say its transfers are still there
+    NumOfTestFaults
+};
+#endif
+
 class AudioIsochronousEngine
 {
   public:
@@ -100,6 +113,32 @@ class AudioIsochronousEngine
     PAGED_CODE_SEG
     NTSTATUS
     StopIsoStream();
+
+    // For a stream that can't continue. Ends it, and starts a new one from a work item.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void HandleStreamFailure(
+        _In_ StreamObject * streamObject
+    );
+
+    // Called by the work item.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void RecoverStream();
+
+#ifdef UAC_TEST_FAULTS
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    NTSTATUS SetTestFault(
+        _In_ ULONG faultAndCount
+    );
+
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    bool TakeTestFault(
+        _In_ TestFault fault
+    );
+#endif
 
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
@@ -434,7 +473,9 @@ class AudioIsochronousEngine
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
     void
-    D0Exit();
+    D0Exit(
+        _In_ bool willResume
+    );
 
     // Stream
     __drv_maxIRQL(PASSIVE_LEVEL)
@@ -1211,12 +1252,48 @@ class AudioIsochronousEngine
         ULONG           OutputValidBitsPerSample;
     } DEVICE_FORMAT;
 
+    // The following need the stream wait lock.
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    bool IsIsoStreamRunning();
+
+    // Starts the stream for a new client, unless it runs already. The clients there were may have lost their stream.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    NTSTATUS EnsureIsoStream();
+
+    // Starts the stream again for the clients that were using it, after it was stopped for a change. Keeps trying if that fails.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void RestartIsoStream();
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void RequestAsioReset();
+
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void RequestStreamRecovery();
+
+    static constexpr ULONG c_maxStreamRecoveries = 5; // Without the stream running well in between
+    static constexpr LONG  c_streamRecoveryDelayMs = 200;
+
     PDEVICE_CONTEXT                m_deviceContext{nullptr};
     USBAudioStreamInterfaceGroup * m_usbAudioStreamInterfaceGroup{nullptr};
     AsioBufferObject *             m_asioBufferObject{nullptr};
     ContiguousMemory *             m_contiguousMemory{nullptr};
     RtPacketObject *               m_rtPacketObject{nullptr};
     StreamObject *                 m_streamObject{nullptr};
+    StreamObject *                 m_stuckStreamObject{nullptr}; // Its transfers didn't end, and may still use the transfer buffers
+    WDFWORKITEM                    m_streamRecoveryWorkItem{nullptr};
+    volatile LONG                  m_streamRecoveryQueued{FALSE};
+    ULONG                          m_streamRecoveriesLeft{c_maxStreamRecoveries};
+    bool                           m_resetAsioOnResume{false};
+    PVOID                          m_pagedCodeLock{nullptr};
+#ifdef UAC_TEST_FAULTS
+    volatile LONG                  m_testFaults[static_cast<ULONG>(TestFault::NumOfTestFaults)]{};
+#endif
     AUDIO_STREAM_PROPERTY_SET      m_audioStreamPropertySet{};
     SELECTED_INTERFACE_AND_PIPE    m_inputInterfaceAndPipe{};
     SELECTED_INTERFACE_AND_PIPE    m_outputInterfaceAndPipe{};

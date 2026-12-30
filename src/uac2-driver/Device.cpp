@@ -807,6 +807,7 @@ VOID USBAudioAcxDriverEvtDeviceSurpriseRemoval(
         {
             if (deviceContext->AudioIsochronousEngines[index] != nullptr)
             {
+                deviceContext->AudioIsochronousEngines[index]->SetAccessible(false);
                 deviceContext->AudioIsochronousEngines[index]->SetTerminateStream();
             }
         }
@@ -881,7 +882,7 @@ USBAudioAcxDriverEvtDeviceD0Exit(
         {
             if (deviceContext->AudioIsochronousEngines[index] != nullptr)
             {
-                deviceContext->AudioIsochronousEngines[index]->D0Exit();
+                deviceContext->AudioIsochronousEngines[index]->D0Exit(targetState != WdfPowerDeviceD3Final);
             }
         }
     }
@@ -2243,6 +2244,40 @@ VOID EvtUSBAudioAcxDriverSetStartupFill(
     WdfRequestCompleteWithInformation(request, status, outDataCb);
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
 }
+
+#ifdef UAC_TEST_FAULTS
+PAGED_CODE_SEG
+_Use_decl_annotations_
+VOID EvtUSBAudioAcxDriverSetTestFault(
+    WDFOBJECT  object,
+    WDFREQUEST request
+)
+{
+    NTSTATUS               status = STATUS_NOT_SUPPORTED;
+    ULONG_PTR              outDataCb = 0;
+    ACX_REQUEST_PARAMETERS params{};
+
+    PAGED_CODE();
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
+
+    ACX_REQUEST_PARAMETERS_INIT(&params);
+    AcxRequestGetParameters(request, &params);
+
+    CODEC_CIRCUIT_CONTEXT * circuitContext = GetCircuitContext((ACXCIRCUIT)object);
+
+    if ((circuitContext == nullptr) || (params.Parameters.Property.Verb != AcxPropertyVerbSet) || (params.Parameters.Property.Value == nullptr) || (params.Parameters.Property.ValueCb < sizeof(ULONG)))
+    {
+        status = STATUS_INVALID_PARAMETER;
+    }
+    else if (circuitContext->AudioIsochronousEngine != nullptr)
+    {
+        status = circuitContext->AudioIsochronousEngine->SetTestFault(*static_cast<ULONG *>(params.Parameters.Property.Value));
+    }
+
+    WdfRequestCompleteWithInformation(request, status, outDataCb);
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
+}
+#endif
 
 PAGED_CODE_SEG
 _Use_decl_annotations_

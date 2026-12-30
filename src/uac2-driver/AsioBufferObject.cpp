@@ -287,6 +287,17 @@ AsioBufferObject::SetBuffer(
     m_recHeader->CurrentSampleRate = m_audioIsochronousEngine->GetAudioStreamPropertySet().AudioProperty.SampleRate;
     m_recHeader->CurrentClockSource = 0;
 
+    //
+    // The copy routines need both halves of the buffer together to hold more than one packet. A packet can have a sample
+    // more than the average, and one more to keep the output in step.
+    //
+    const AUDIO_STREAM_PROPERTY_SET & streamProperties = m_audioIsochronousEngine->GetAudioStreamPropertySet();
+    const ULONG                       packetsPerSecs[] = {streamProperties.InputProperty.PacketsPerSec, streamProperties.OutputProperty.PacketsPerSec};
+    for (const ULONG packetsPerSec : packetsPerSecs)
+    {
+        RETURN_NTSTATUS_IF_TRUE_ACTION((packetsPerSec != 0) && (m_bufferLength <= ((streamProperties.AudioProperty.SampleRate / packetsPerSec) + 2)), status = STATUS_INVALID_PARAMETER, status);
+    }
+
     const ULONG expectedPlayBufferLength = playBufferHeader.HeaderLength + requiredPlayBufferLength;
     const ULONG expectedRecBufferLength = recBufferHeader.HeaderLength + requiredRecBufferLength;
 
@@ -1038,6 +1049,22 @@ void AsioBufferObject::ResetPositions()
         // one period after its initial value of -period. Use that value here, so a notification
         // left over from the previous session reads as no progress instead of a jump.
         _InterlockedExchange64((volatile LONG64 *)&m_recHeader->RecBufferPosition, -(LONGLONG)m_bufferPeriod);
+    }
+}
+
+_Use_decl_annotations_
+PAGED_CODE_SEG
+void AsioBufferObject::AlignPositions()
+{
+    PAGED_CODE();
+
+    // The new stream counts from zero, so both directions must start at the same position, at the start of a buffer.
+    m_readPosition = m_notifyPosition;
+    m_writePosition = m_notifyPosition;
+
+    if (m_recHeader != nullptr)
+    {
+        InterlockedExchange(&m_recHeader->ReadyBuffers, 0);
     }
 }
 

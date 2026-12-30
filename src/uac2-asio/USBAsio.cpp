@@ -1829,13 +1829,13 @@ bool CUSBAsio::RequestClockInfoChange()
             m_requireSampleRateChange = true;
             m_nextSampleRate = (ASIOSampleRate)(recHdr->CurrentSampleRate);
             SetEvent(m_asioResetEvent);
-            recHdr->DeviceStatus &= ~((ULONG)toInt(DeviceStatuses::SampleRateChanged));
+            InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::SampleRateChanged));
         }
         if (recHdr != nullptr && (recHdr->DeviceStatus & toInt(DeviceStatuses::ResetRequired)) != 0)
         {
             m_isRequireAsioReset = true;
             SetEvent(m_asioResetEvent);
-            recHdr->DeviceStatus &= ~((ULONG)toInt(DeviceStatuses::ResetRequired));
+            InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::ResetRequired));
         }
     }
     else
@@ -2085,7 +2085,7 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
             {
                 info_print_(_T("clock source change detected, new %u.\n"), curHdr.CurrentClockSource);
                 self->m_asioTime.timeInfo.flags |= kClockSourceChanged;
-                recHdr->DeviceStatus &= ~((ULONG)toInt(DeviceStatuses::ClockSourceChanged));
+                InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::ClockSourceChanged));
             }
             if (((curHdr.DeviceStatus & toInt(DeviceStatuses::SampleRateChanged)) != 0 && curHdr.CurrentSampleRate != 0) ||
                 (curHdr.CurrentSampleRate != (ULONG)self->m_sampleRate))
@@ -2095,19 +2095,19 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
                 self->m_requireSampleRateChange = true;
                 self->m_nextSampleRate = (ASIOSampleRate)curHdr.CurrentSampleRate;
                 setAsioResetEvent = true;
-                recHdr->DeviceStatus &= ~((ULONG)toInt(DeviceStatuses::SampleRateChanged));
+                InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::SampleRateChanged));
             }
             if ((curHdr.DeviceStatus & toInt(DeviceStatuses::OverloadDetected)) != 0)
             {
                 info_print_(_T("overload detected.\n"));
-                recHdr->DeviceStatus &= ~((ULONG)toInt(DeviceStatuses::OverloadDetected));
+                InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::OverloadDetected));
             }
             if ((curHdr.DeviceStatus & toInt(DeviceStatuses::LatencyChanged)) != 0)
             {
                 info_print_(_T("latency change detected.\n"));
                 self->m_isRequireLatencyChange = true;
                 setAsioResetEvent = true;
-                recHdr->DeviceStatus &= ~((ULONG)toInt(DeviceStatuses::LatencyChanged));
+                InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::LatencyChanged));
             }
             if ((curHdr.DeviceStatus & toInt(DeviceStatuses::ResetRequired)) != 0 ||
                 (curHdr.CurrentSampleRate != (ULONG)self->m_sampleRate))
@@ -2116,7 +2116,7 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
                 self->m_isRequireAsioReset = true;
                 setAsioResetEvent = true;
                 // To prevent "Ableton Live" from hanging, callbacks will be processed even after a reset request.
-                recHdr->DeviceStatus &= ~((ULONG)toInt(DeviceStatuses::ResetRequired));
+                InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::ResetRequired));
             }
             // The host may miss OutputReady under load. Keep issuing callbacks
             // at the device cadence even when the previous block was late.

@@ -140,6 +140,11 @@ class AsioBufferObject
     PAGED_CODE_SEG
     void ResetPositions();
 
+    // Continues with a whole buffer on a new stream, while the application keeps running. Call without a mixing thread.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void AlignPositions();
+
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
     void SendNotificationToAsio();
