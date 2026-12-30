@@ -195,7 +195,6 @@ class CUSBAsio : public IASIO, public CUnknown
     void         RefreshDeviceParameter();
     void         RefreshBlockFrames();
     void         SetErrorMessage(_In_ UINT messageId);
-    static ULONG GetBufferCoefficient(_In_ ULONG sampleRate);
     bool         InputOpen();
     bool         ThreadStart();
     void         ThreadStop();
@@ -216,8 +215,7 @@ class CUSBAsio : public IASIO, public CUnknown
     TCHAR *                       m_desiredPath{nullptr};
     long                          m_inMap[NUMOFINPUTS]{};
     long                          m_outMap[NUMOFOUTPUTS]{};
-    long                          m_periodFrames{UAC_DEFAULT_ASIO_BUFFER_SIZE}; // The driver setting, for 44.1 and 48 kHz
-    long                          m_blockFrames{UAC_DEFAULT_ASIO_BUFFER_SIZE};  // At the current sample rate
+    long                          m_blockFrames{UAC_DEFAULT_ASIO_BUFFER_SIZE}; // The driver setting, the same at every sample rate
     long                          m_inputLatency{0};
     long                          m_outputLatency{0};
     ULONG                         m_activeInputs{0};

@@ -1611,9 +1611,6 @@ bool CUSBAsio::GetLatency()
         return false;
     }
 
-    //
-    // m_blockFrames is already adjusted using sample rate-dependent coefficients.
-    //
     inputLatency += m_blockFrames;
     outputLatency += m_blockFrames;
 
@@ -1720,13 +1717,6 @@ bool CUSBAsio::GetDesiredPath()
     return isSuccess;
 }
 
-// The buffer keeps about the same length in time at every sample rate.
-_Use_decl_annotations_
-ULONG CUSBAsio::GetBufferCoefficient(ULONG sampleRate)
-{
-    return (sampleRate > 400000) ? 16 : (sampleRate > 200000) ? 8 : (sampleRate > 100000) ? 4 : (sampleRate > 50000) ? 2 : 1;
-}
-
 // Takes over a buffer size that was changed in the settings while the host had no buffers. The driver can only tell the host
 // about a change while it has them.
 void CUSBAsio::RefreshBlockFrames()
@@ -1735,12 +1725,11 @@ void CUSBAsio::RefreshBlockFrames()
     auto lockDevice = m_deviceInfoCS.lock();
 
     long periodFrames = 0;
-    if (m_isActive || !GetPeriodFrames(m_usbDeviceHandle, &periodFrames) || (periodFrames <= 0) || (periodFrames == m_periodFrames))
+    if (m_isActive || !GetPeriodFrames(m_usbDeviceHandle, &periodFrames) || (periodFrames <= 0) || (periodFrames == m_blockFrames))
     {
         return;
     }
-    m_periodFrames = periodFrames;
-    m_blockFrames = periodFrames * GetBufferCoefficient(m_audioProperty.SampleRate);
+    m_blockFrames = periodFrames;
     GetLatency();
 }
 
@@ -1810,11 +1799,10 @@ bool CUSBAsio::ObtainDeviceParameter()
             return false;
         }
 
-        if (!GetPeriodFrames(m_usbDeviceHandle, &m_periodFrames) || (m_periodFrames <= 0))
+        if (!GetPeriodFrames(m_usbDeviceHandle, &m_blockFrames) || (m_blockFrames <= 0))
         {
-            m_periodFrames = UAC_DEFAULT_ASIO_BUFFER_SIZE;
+            m_blockFrames = UAC_DEFAULT_ASIO_BUFFER_SIZE;
         }
-        m_blockFrames = m_periodFrames * GetBufferCoefficient(m_audioProperty.SampleRate);
 
         m_inAvailableChannels = m_audioProperty.InputAsioChannels;
         m_outAvailableChannels = m_audioProperty.OutputAsioChannels;

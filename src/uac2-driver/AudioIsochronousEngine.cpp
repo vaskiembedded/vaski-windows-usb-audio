@@ -5407,8 +5407,7 @@ NTSTATUS AudioIsochronousEngine::GetInputLatency(
     AcquireStreamWaitLock();
 
     //
-    // m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod represents the value before applying sample rate-dependent coefficients, so it is not used here.
-    // Instead, use m_blockFrames, which has already been adjusted on the ASIO driver side, and treat it as the latency.
+    // Only the part of this driver. The ASIO driver adds its own buffer.
     //
     inputLatency = m_audioStreamPropertySet.AudioProperty.InputLatencyOffset;
 
@@ -5428,8 +5427,7 @@ NTSTATUS AudioIsochronousEngine::GetOutputLatency(
     AcquireStreamWaitLock();
 
     //
-    // m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod represents the value before applying sample rate-dependent coefficients, so it is not used here.
-    // Instead, use m_blockFrames, which has already been adjusted on the ASIO driver side, and treat it as the latency.
+    // Only the part of this driver. The ASIO driver adds its own buffer.
     //
     outputLatency = m_audioStreamPropertySet.AudioProperty.OutputLatencyOffset;
 
