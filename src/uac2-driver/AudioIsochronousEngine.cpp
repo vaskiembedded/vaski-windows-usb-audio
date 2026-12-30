@@ -4033,6 +4033,28 @@ void AudioIsochronousEngine::EndDeviceOwnership()
     ReleaseStreamEngineWaitLock();
 }
 
+// True if the current process runs as Local Service, like the processes of Windows audio: the audio engine (audiodg.exe) and
+// the Windows Audio service that starts it.
+_IRQL_requires_max_(PASSIVE_LEVEL)
+PAGED_CODE_SEG
+static bool IsCurrentProcessLocalService()
+{
+    bool          isLocalService = false;
+    PTOKEN_USER   tokenUser = nullptr;
+    PACCESS_TOKEN token = PsReferencePrimaryToken(PsGetCurrentProcess());
+
+    PAGED_CODE();
+
+    if (NT_SUCCESS(SeQueryInformationToken(token, TokenUser, reinterpret_cast<PVOID *>(&tokenUser))))
+    {
+        isLocalService = (RtlEqualSid(tokenUser->User.Sid, SeExports->SeLocalServiceSid) != FALSE);
+        ExFreePool(tokenUser);
+    }
+    PsDereferencePrimaryToken(token);
+
+    return isLocalService;
+}
+
 PAGED_CODE_SEG
 _Use_decl_annotations_
 NTSTATUS
@@ -4044,7 +4066,9 @@ AudioIsochronousEngine::StreamAcquireAccess(
 {
     NTSTATUS     status = STATUS_SUCCESS;
     const HANDLE processId = PsGetCurrentProcessId();
-    const bool   isExclusive = (processId != creatorProcessId) && (PsGetCurrentProcess() != PsInitialSystemProcess);
+    // The Windows Audio service sometimes creates a stream that the audio engine then uses, so a different process alone
+    // doesn't make it an exclusive mode stream.
+    const bool   isExclusive = (processId != creatorProcessId) && (PsGetCurrentProcess() != PsInitialSystemProcess) && !IsCurrentProcessLocalService();
 
     PAGED_CODE();
 

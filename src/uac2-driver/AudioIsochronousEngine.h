@@ -466,7 +466,7 @@ class AudioIsochronousEngine
     );
 
     // Called when a stream's buffers are allocated. An exclusive mode application allocates them from its own
-    // process, while the Windows audio engine both creates and allocates the streams of ordinary audio.
+    // process, while the streams of ordinary audio are created and allocated by the processes of Windows audio.
     // exclusiveProcessId receives nullptr for ordinary audio.
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
