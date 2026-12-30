@@ -42,6 +42,7 @@ Environment:
 #include <ksmedia.h>
 #include <setupapi.h>
 #include <shlwapi.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -64,6 +65,8 @@ constexpr UINT     c_StatusTimerMs = 1000;
 constexpr UINT_PTR c_ApplyTimer = 2;
 constexpr UINT     c_ApplyTimerMs = 400; // The arrow keys and the mouse wheel go through all values of a closed list
 constexpr UINT     c_ApplyMessage = WM_APP;
+constexpr UINT     c_LogoMessage = WM_APP + 1;
+constexpr int      c_LogoHeight = 40; // In pixels at 96 DPI
 
 // The settings that the user changed and that aren't applied yet
 constexpr ULONG c_DeviceChanged = 1;
@@ -746,11 +749,101 @@ void OnListNotification(HWND dialog, UINT notification, ULONG setting)
     }
 }
 
+// The logo is a grey picture, black on white. Each grey is taken as how much of the pixel the logo covers, so that
+// the logo can be drawn in the colour of text on the colour of the dialog, also with a high contrast theme.
+HBITMAP CreateLogo(int height)
+{
+    const HMODULE module = GetModuleHandleW(nullptr);
+    const HRSRC   resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_LOGO), RT_RCDATA);
+    const HGLOBAL loaded = (resource != nullptr) ? LoadResource(module, resource) : nullptr;
+    const void *  data = (loaded != nullptr) ? LockResource(loaded) : nullptr;
+    if (data == nullptr)
+    {
+        return nullptr;
+    }
+
+    ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(static_cast<const BYTE *>(data), SizeofResource(module, resource)));
+
+    ComPtr<IWICImagingFactory>    factory;
+    ComPtr<IWICBitmapDecoder>     decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter>   converter;
+    ComPtr<IWICBitmapScaler>      scaler;
+    UINT                          sourceWidth = 0;
+    UINT                          sourceHeight = 0;
+    if ((stream == nullptr) ||
+        FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) ||
+        FAILED(frame->GetSize(&sourceWidth, &sourceHeight)) ||
+        (sourceHeight == 0) ||
+        FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)) ||
+        FAILED(factory->CreateBitmapScaler(&scaler)))
+    {
+        return nullptr;
+    }
+
+    // Fant takes the average of all the pixels that go into one, which keeps the edges smooth however much smaller the logo gets.
+    const UINT width = static_cast<UINT>(std::max(1, MulDiv(static_cast<int>(sourceWidth), height, static_cast<int>(sourceHeight))));
+    const UINT stride = width * 4;
+    std::vector<BYTE> pixels(static_cast<size_t>(stride) * height);
+    if (FAILED(scaler->Initialize(converter.Get(), width, static_cast<UINT>(height), WICBitmapInterpolationModeFant)) ||
+        FAILED(scaler->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data())))
+    {
+        return nullptr;
+    }
+
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = static_cast<LONG>(width);
+    info.bmiHeader.biHeight = -height; // Top row first
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    void *        bits = nullptr;
+    const HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bitmap == nullptr)
+    {
+        return nullptr;
+    }
+
+    const COLORREF text = GetSysColor(COLOR_WINDOWTEXT);
+    const COLORREF face = GetSysColor(COLOR_3DFACE);
+    const auto     mix = [](BYTE logo, BYTE background, int covered) {
+        return static_cast<BYTE>((logo * covered + background * (255 - covered) + 127) / 255);
+    };
+    BYTE * out = static_cast<BYTE *>(bits);
+    for (size_t i = 0; i < pixels.size(); i += 4)
+    {
+        const int covered = 255 - pixels[i];
+        out[i] = mix(GetBValue(text), GetBValue(face), covered);
+        out[i + 1] = mix(GetGValue(text), GetGValue(face), covered);
+        out[i + 2] = mix(GetRValue(text), GetRValue(face), covered);
+        out[i + 3] = 0; // No transparency, so that the control shows this bitmap itself and not a copy
+    }
+    return bitmap;
+}
+
+// Called again when the size of the dialog or the colours of Windows change. The control takes the size of the bitmap.
+void ShowLogo(HWND dialog, bool show = true)
+{
+    const HBITMAP logo = show ? CreateLogo(MulDiv(c_LogoHeight, static_cast<int>(GetDpiForWindow(dialog)), USER_DEFAULT_SCREEN_DPI)) : nullptr;
+    const HBITMAP previous = reinterpret_cast<HBITMAP>(SendDlgItemMessageW(dialog, IDC_LOGO, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(logo)));
+    if (previous != nullptr)
+    {
+        DeleteObject(previous);
+    }
+}
+
 INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
 {
     switch (message)
     {
     case WM_INITDIALOG:
+        ShowLogo(dialog);
         Load(dialog);
         SetTimer(dialog, c_StatusTimer, c_StatusTimerMs, nullptr);
         return TRUE;
@@ -774,6 +867,20 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
             g_isBusy = false;
         }
         return TRUE;
+
+    case WM_DPICHANGED:
+        // Posted, because the dialog gets its new size after this.
+        PostMessageW(dialog, c_LogoMessage, 0, 0);
+        break;
+
+    case WM_SYSCOLORCHANGE:
+    case c_LogoMessage:
+        ShowLogo(dialog);
+        break;
+
+    case WM_DESTROY:
+        ShowLogo(dialog, false);
+        break;
 
     case c_ApplyMessage:
         if (!g_isBusy && !IsListOpen(dialog))
