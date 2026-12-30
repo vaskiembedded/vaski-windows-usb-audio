@@ -57,14 +57,10 @@
   <!--
     The name music apps list the ASIO driver under, and its COM class. These must match the ASIO
     driver itself: DRIVER_NAME_8b and IID_ASIO_DRIVER in src\uac2-asio\USBAsio.cpp. The Arm64
-    build is an Arm64X DLL with a different name, so that both x64 and Arm64 music apps load it.
+    build is an Arm64X DLL, so that both x64 and Arm64 music apps load it.
   -->
-  <?if $(var.Platform) ~= "ARM64" ?>
-    <?define AsioDriverName = "Microsoft USB ASIO (ARM64X)" ?>
-  <?else?>
-    <?define AsioDriverName = "Microsoft USB ASIO" ?>
-  <?endif?>
+  <?define AsioDriverName = "Vaski USB ASIO" ?>
 
-  <?define AsioClsid = "{327468A4-1351-4930-BB6B-0FEB69BF5D70}" ?>
+  <?define AsioClsid = "{B70E7E71-A8DE-4DA8-9D3D-9C81ADC5B35E}" ?>
 
 </Include>

@@ -49,10 +49,10 @@ If moving a device or deleting a package needs Windows to restart, the installer
 
 The installer writes the same registry entries `USBAsio.dll` writes when it registers itself, instead of calling it to register itself. That way the entries come and go with the file. They are:
 
-- `HKLM\SOFTWARE\Classes\CLSID\{327468A4-1351-4930-BB6B-0FEB69BF5D70}`, with `InprocServer32` pointing at `USBAsio.dll` and `ThreadingModel` set to `Apartment`
+- `HKLM\SOFTWARE\Classes\CLSID\{B70E7E71-A8DE-4DA8-9D3D-9C81ADC5B35E}`, with `InprocServer32` pointing at `USBAsio.dll` and `ThreadingModel` set to `Apartment`
 - `HKLM\SOFTWARE\ASIO\<name>`, with `CLSID` and `Description`
 
-The name is `Microsoft USB ASIO` on x64 and `Microsoft USB ASIO (ARM64X)` on Arm64. The Arm64 installer carries the Arm64X build of the DLL, so both x64 and Arm64 music apps can load it. If the ASIO driver's name or class ID changes in `src\uac2-asio\USBAsio.cpp`, change [Branding.wxi](low-latency-audio-installer/Branding.wxi) to match.
+The name is `Vaski USB ASIO`. The Arm64 installer carries the Arm64X build of the DLL, so both x64 and Arm64 music apps can load it. If the ASIO driver's name or class ID changes in `src\uac2-asio\USBAsio.cpp`, change [Branding.wxi](low-latency-audio-installer/Branding.wxi) to match.
 
 There is no 32-bit ASIO driver, so 32-bit music apps don't see it.
 

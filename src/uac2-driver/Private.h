@@ -42,7 +42,7 @@ Environment:
 #include <ksmedia.h>
 #include "NewDelete.h"
 
-#define DEFAULT_PRODUCT_NAME L"USBAudio2-ACX"
+#define DEFAULT_PRODUCT_NAME L"USB Audio"
 
 /* make prototypes usable from C++ */
 #ifdef __cplusplus

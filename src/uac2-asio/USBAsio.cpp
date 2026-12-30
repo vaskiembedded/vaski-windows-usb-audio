@@ -51,11 +51,7 @@ static constexpr double c_TwoRaisedTo32Reciprocal = 1. / c_TwoRaisedTo32;
 
 #define ASIODRV_NAME            _T("USBAsio.dll")
 #define CONTROLPANELPROGRAMNAME L"USBAsioControlPanel.exe"
-#if defined(_M_ARM64EC) || defined(_M_ARM64)
-#define DRIVER_NAME_8b "Microsoft USB ASIO (ARM64X)"
-#else
-#define DRIVER_NAME_8b "Microsoft USB ASIO"
-#endif
+#define DRIVER_NAME_8b "Vaski USB ASIO"
 #define DRIVER_NAME _T(DRIVER_NAME_8b)
 
 static const WCHAR * c_ServiceName = L"USBAudio2-ACX";
@@ -90,8 +86,8 @@ CUnknown * CreateInstance(LPUNKNOWN, HRESULT *)
     return (CUnknown *)nullptr;
 };
 
-// {327468A4-1351-4930-BB6B-0FEB69BF5D70}
-CLSID IID_ASIO_DRIVER = {0x327468a4, 0x1351, 0x4930, {0xbb, 0x6b, 0xf, 0xeb, 0x69, 0xbf, 0x5d, 0x70}};
+// {B70E7E71-A8DE-4DA8-9D3D-9C81ADC5B35E}, not the one of Microsoft's driver, so that both can be installed
+CLSID IID_ASIO_DRIVER = {0xb70e7e71, 0xa8de, 0x4da8, {0x9d, 0x3d, 0x9c, 0x81, 0xad, 0xc5, 0xb3, 0x5e}};
 
 CFactoryTemplate g_Templates[] = {
     {L"USB_ASIO", &IID_ASIO_DRIVER, CUSBAsio::CreateInstance}
