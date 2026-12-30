@@ -3,7 +3,7 @@
     Authenticode-signs build output with a code signing certificate chosen by its thumbprint.
 
 .DESCRIPTION
-    Wraps signtool.exe so that build-all.ps1 and the installer projects all sign the same way.
+    Wraps signtool.exe so that build.ps1 signs everything the same way.
 
     The certificate has to be in a Windows certificate store, with its private key available to
     signtool. That includes an EV certificate on a hardware token: the token's software puts the
@@ -43,10 +43,10 @@
     install.
 
 .EXAMPLE
-    .\sign-files.ps1 -Path ..\build\staging\installer\x64\app -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567
+    .\sign-files.ps1 -Path .\release -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567
 
 .EXAMPLE
-    .\build-all.ps1 -Sign -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567
+    .\build.ps1 -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567
 #>
 [CmdletBinding()]
 param(
@@ -61,7 +61,7 @@ param(
 
     [string] $Description = $env:LLA_SIGNING_DESCRIPTION,
 
-    [string] $DescriptionUrl = 'https://aka.ms/asio',
+    [string] $DescriptionUrl = 'https://github.com/vaskiembedded/vaski-windows-usb-audio',
 
     [string] $SignToolPath = $env:LLA_SIGNTOOL,
 
@@ -74,7 +74,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $DefaultTimestampUrl = 'http://timestamp.digicert.com'
-$DefaultDescription = 'Microsoft Low-Latency Audio'
+$DefaultDescription = 'Vaski USB Audio'
 
 # PE files and installer formats. Types that can't carry an Authenticode signature (.pri, .pdb,
 # .png and so on) are skipped rather than failing, because callers hand over whole folders.

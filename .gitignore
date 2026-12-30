@@ -1,13 +1,8 @@
 # compile output folder
 /src/vsfiles/**/*.*
 
-/build/staging/**/*.*
-
 /src/**/.vs/**/*.*
 /src/**/packages/**/*.*
-
-/src/installer/obj/**/*.*
-/src/installer/bin/**/*.*
 
 # Compiled Object files
 *.obj

@@ -7,8 +7,8 @@
 
 #pragma once
 
-// Driver store helpers shared by the Low-Latency Audio Driver Selector and the installer's custom
-// actions. Standard C++ and Win32 only, with no precompiled header, so both can compile this file
+// Driver store helpers shared by the Low-Latency Audio Driver Selector and the setup program.
+// Standard C++ and Win32 only, with no precompiled header, so both can compile this file
 // as it is. Nothing here throws, and everything here blocks: call it from a worker thread.
 
 #include <windows.h>

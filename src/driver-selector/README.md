@@ -1,6 +1,6 @@
 # Low-Latency Audio Driver Selector
 
-The Driver Selector is a small app that lets a customer choose which driver each USB Audio 2.0 device uses: the low-latency driver from this project, the Windows USB Audio 2.0 driver, or a driver from the device's manufacturer. It ships in the Low-Latency Audio installer, with a shortcut in the Start menu.
+The Driver Selector is a small app that lets a customer choose which driver each USB Audio 2.0 device uses: the low-latency driver from this project, the Windows USB Audio 2.0 driver, or a driver from the device's manufacturer. The setup program of Vaski USB Audio does not install it.
 
 ## Why it exists
 
@@ -46,7 +46,7 @@ The app finds the low-latency driver in the driver store by the INF file name it
 | File | What's in it |
 | --- | --- |
 | [DriverTools.cpp](DriverTools.cpp) | Finding the devices, describing their drivers, and changing them |
-| [../shared/driver-store/DriverStore.cpp](../shared/driver-store/DriverStore.cpp) | Finding driver packages in the driver store, and installing a driver from one INF on one device. The installer's custom actions use it too. |
+| [../shared/driver-store/DriverStore.cpp](../shared/driver-store/DriverStore.cpp) | Finding driver packages in the driver store, and installing a driver from one INF on one device. The setup program uses it too. |
 | [MainWindow.xaml](MainWindow.xaml) and [MainWindow.xaml.cpp](MainWindow.xaml.cpp) | The window |
 | [Strings/en-US/Resources.resw](Strings/en-US/Resources.resw) | Every string the customer sees |
 | [SelectorConfig.h](SelectorConfig.h) | The driver's INF and service names, and the switch for the PREVIEW badge |
@@ -57,9 +57,9 @@ The app writes ETW events to the provider `Microsoft.LowLatencyAudio.DriverSelec
 
 ## Building
 
-Open [LowLatencyDriverSelector.sln](LowLatencyDriverSelector.sln) in Visual Studio 2022 or later and build x64 or ARM64. NuGet restores the packages the first time. To build it the way a release does, run `build\build-all.ps1 -Target Apps` from the repository root.
+Open [LowLatencyDriverSelector.sln](LowLatencyDriverSelector.sln) in Visual Studio 2022 or later and build x64 or ARM64. NuGet restores the packages the first time.
 
-The app installs into the same folder as the settings program. It keeps its strings and its compiled XAML inside its own `LowLatencyDriverSelector.pri` and may not produce a `resources.pri`. `build-all.ps1` checks this.
+The app keeps its strings and its compiled XAML inside its own `LowLatencyDriverSelector.pri` and may not produce a `resources.pri`.
 
 ## Known limitations
 

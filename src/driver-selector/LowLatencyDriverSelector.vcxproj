@@ -41,7 +41,7 @@
     -->
   </PropertyGroup>
   <PropertyGroup Label="Version">
-    <!-- build\build-all.ps1 passes these in; a plain Visual Studio build gets 1.0.0.0 -->
+    <!-- a build can pass these in; a plain Visual Studio build gets 1.0.0.0 -->
     <LlaVersionMajor Condition="'$(LlaVersionMajor)'==''">1</LlaVersionMajor>
     <LlaVersionMinor Condition="'$(LlaVersionMinor)'==''">0</LlaVersionMinor>
     <LlaVersionBuild Condition="'$(LlaVersionBuild)'==''">0</LlaVersionBuild>

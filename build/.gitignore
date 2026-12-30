@@ -1,3 +1,2 @@
-# Written by build-all.ps1: the runtime installers it downloads and the release it collects.
-/dependencies/
+# Written by build.ps1
 /release/

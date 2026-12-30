@@ -1,154 +1,126 @@
-Write-Host "This must be run in a command prompt with MSBuild and other tools paths set. For example, the Developer Command Prompt for VS2022"
+# Copyright (c) 2026 Vaski Embedded BV
+# SPDX-License-Identifier: GPL-3.0-only
+<#
+.SYNOPSIS
+    Builds the driver, the ASIO DLL, the settings program and the setup program that installs them.
 
-$scriptDir = $PSScriptRoot
-$repoRoot = (Resolve-Path (Split-Path $scriptDir -Parent)).Path.TrimEnd('\') + '\'
-$sourceRoot = $repoRoot + "src\"
-$vsfilesFolder = $sourceRoot + "vsfiles\"
-$vsfilesFolderOut = $vsfilesFolder + "out\"
-$stagingFolder = $repoRoot + "build\staging\"
-$releaseFolder = $repoRoot + "build\release\"
-$installerProjectFolder = $sourceRoot + "installer\"
+.DESCRIPTION
+    Works in Windows PowerShell and PowerShell 7. The setup programs end up in build\release.
 
-$asioSolution = $sourceRoot + "uac2-asio\USBAsio.sln"
-$acxSolution =  $sourceRoot + "uac2-driver\USBAudioAcxDriver.sln"
-$controlPanelSolution =  $sourceRoot + "uac2-control-panel\VaskiUSBAsioControlPanel.sln"
-$installerProject = $installerProjectFolder + "asio-installer.sln"
+    A driver that is built here is test-signed. Its setup program is only for test PCs: Windows starts that driver only
+    with test signing turned on. For other PCs, Microsoft has to sign the driver first:
 
+      1. .\build.ps1 -DriverCab -CertificateThumbprint <EV certificate>
+      2. Submit the .cab files from build\release in Partner Center for attestation signing. Unzip the results into one
+         folder, with a folder x64 and a folder ARM64 in it.
+      3. .\build.ps1 -SignedDriverPath <that folder> -CertificateThumbprint <certificate>
 
-#$configurations = ("Debug", "Release")
-$configurations = ("Release")
+.PARAMETER Platform
+    x64, ARM64 or both.
 
+.PARAMETER DriverCab
+    Builds only the driver, and puts it in a .cab file per platform to send to Microsoft.
 
+.PARAMETER SignedDriverPath
+    The folder with the driver that Microsoft signed.
 
-Write-Host "Creating folders..."
-New-Item -Path $stagingFolder -ItemType Directory -Force
-New-Item -Path $vsfilesFolder -ItemType Directory -Force
-New-Item -Path $releaseFolder -ItemType Directory -Force
+.PARAMETER CertificateThumbprint
+    Signs the .cab files, the DLL and the programs with this certificate, through sign-files.ps1.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('x64', 'ARM64')]
+    [string[]] $Platform = @('x64', 'ARM64'),
 
+    [switch] $DriverCab,
 
-Write-Host "Cleaning folders..."
-Remove-Item "$stagingFolder*" -Recurse -Force
-Remove-Item "$vsfilesFolder*" -Recurse -Force
-Remove-Item "$releaseFolder*" -Recurse -Force
+    [string] $SignedDriverPath,
 
+    [string] $CertificateThumbprint
+)
 
-foreach($configuration in $configurations)
-{
-    # Build ACX Driver for x64 and Arm64
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
-    msbuild.exe -t:restore $acxSolution -p:RestorePackagesConfig=true
+$source = (Resolve-Path (Join-Path $PSScriptRoot '..\src')).Path
+$out = Join-Path $source 'vsfiles\out'
+$release = Join-Path $PSScriptRoot 'release'
 
-    foreach($acxPlatform in ("x64", "Arm64"))
-    {
-        Write-Host "Building ACX Driver: $configuration|$acxPlatform"
-        msbuild.exe -p:Platform=$acxPlatform -p:Configuration=$configuration -verbosity:normal -target:Rebuild $acxSolution
-        if ($LASTEXITCODE -ne 0)
-        {
-            Write-Host "MSBuild failed for $configuration $acxPlatform build. Exit code $LASTEXITCODE"
-            exit;
-        }
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+if (-not $msbuild) { throw 'MSBuild was not found. Install Visual Studio with the C++ desktop workload.' }
 
-        # this is where the driver files (cat, sys, inf) are output to
-        $driverOutputFolder = "$vsfilesFolderOut\USBAudioAcxDriver\$acxPlatform\$configuration\USBAudioAcxDriver\"
-        Write-Host $driverOutputFolder
-
-        # ensure the destination folders exist
-        $stagingTargetFolder = "$stagingFolder\$acxPlatform\$configuration\"
-        New-Item -Path $stagingTargetFolder -ItemType Directory
-
-        # copy output files to staging
-        Copy-Item -Path "$driverOutputFolder\*.*" -Destination $stagingTargetFolder
-
-        Write-Host
-    }
-    Write-Host
-
-    # build ASIO driver for x64 and Arm64EC
-
-    msbuild.exe -t:restore $asioSolution -p:RestorePackagesConfig=true
-
-    foreach($asioPlatform in ("x64", "Arm64EC"))
-    {
-        Write-Host "Building ASIO Driver: $configuration|$asioPlatform"
-        msbuild.exe -p:Platform=$asioPlatform -p:Configuration=$configuration -verbosity:normal -target:Rebuild $asioSolution 
-        if ($LASTEXITCODE -ne 0)
-        {
-            Write-Host "MSBuild failed for $configuration $asioPlatform build. Exit code $LASTEXITCODE"
-            exit;
-        }
-
-        # this is where the ASIO files (dll, pdb) are output to
-        $asioOutputFolder = "$vsfilesFolderOut\USBAsio\$asioPlatform\$configuration\"
-        Write-Host $asioOutputFolder
-
-        # ensure the destination folders exist. We need to map the destination folder
-        # because Arm64X puts the output in Arm64EC output folder
-
-        if ($asioPlatform -eq "Arm64EC")
-        {
-            $destinationAsioPlatform = "Arm64"
-        }
-        else 
-        {
-            $destinationAsioPlatform = "x64"
-        }
-
-        $stagingTargetFolder = "$stagingFolder\$destinationAsioPlatform\$configuration\"
-        #New-Item -Path $stagingTargetFolder -ItemType Directory
-
-            # copy output files to staging
-        Copy-Item -Path "$asioOutputFolder*.dll" -Destination $stagingTargetFolder
-        Copy-Item -Path "$asioOutputFolder*.pdb" -Destination $stagingTargetFolder
-
-        Write-Host
-    }
-    Write-Host
-
-    # build the settings program for x64 and Arm64
-
-    foreach($controlPanelPlatform in ("x64", "Arm64"))
-    {
-        Write-Host "Building Control Panel:  $configuration|$controlPanelPlatform"
-        msbuild.exe -p:Platform=$controlPanelPlatform -p:Configuration=$configuration -verbosity:normal -target:Rebuild $controlPanelSolution
-
-        # this is where the settings program (exe, pdb) is output to
-        $controlPanelOutputFolder = "$vsfilesFolderOut\uac2-control-panel\$controlPanelPlatform\$configuration\"
-        Write-Host $controlPanelOutputFolder
-
-        # ensure the destination folders exist. We need to map the destination folder
-        # because Arm64X puts the output in Arm64EC output folder
-
-        $stagingTargetFolder = "$stagingFolder\$controlPanelPlatform\$configuration\"
-
-        #New-Item -Path $stagingTargetFolder -ItemType Directory
-
-            # copy output files to staging
-        Copy-Item -Path "$controlPanelOutputFolder*" -Destination $stagingTargetFolder -Recurse
-
-        Write-Host
-    }
-
-    # build installers
-    Write-Host "Building installers..."
-
-    foreach($installerPlatform in ("x64", "Arm64"))
-    {
-        msbuild.exe -p:Platform=$installerPlatform -p:Configuration=$configuration -verbosity:normal -target:Rebuild $installerProject 
-
-        if ($LASTEXITCODE -ne 0)
-        {
-            Write-Host "MSBuild failed for $configuration $installerPlatform installer build. Exit code $LASTEXITCODE"
-            exit;
-        }
-
-        $releaseTargetFolder = "$releaseFolder\$installerPlatform\$configuration\"
-        New-Item -Path $releaseTargetFolder -ItemType Directory
-
-        Copy-Item -Path "$installerProjectFolder\bin\$installerPlatform\$configuration\*.msi" -Destination "$releaseTargetFolder"
-    }
-
+function Invoke-Build([string] $Solution, [string] $BuildPlatform, [string[]] $Options = @()) {
+    Write-Host "== $Solution, $BuildPlatform" -ForegroundColor Cyan
+    & $msbuild (Join-Path $source $Solution) /restore /p:RestorePackagesConfig=true /p:Configuration=Release "/p:Platform=$BuildPlatform" /m /nologo /v:minimal $Options | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "The build of $Solution for $BuildPlatform failed." }
 }
 
+function Invoke-Sign([string[]] $Path) {
+    if ($CertificateThumbprint) {
+        & (Join-Path $PSScriptRoot 'sign-files.ps1') -Path $Path -CertificateThumbprint $CertificateThumbprint | Out-Host
+    }
+}
 
+New-Item $release -ItemType Directory -Force | Out-Null
 
+foreach ($buildPlatform in $Platform) {
+    if (-not $SignedDriverPath) {
+        Invoke-Build 'uac2-driver\USBAudioAcxDriver.sln' $buildPlatform
+    }
 
+    if ($DriverCab) {
+        # Microsoft makes the catalog, so that stays out of the .cab file.
+        $driver = Join-Path $out "USBAudioAcxDriver\$buildPlatform\Release"
+        $directives = Join-Path $release "$buildPlatform.ddf"
+        @(
+            '.OPTION EXPLICIT'
+            '.Set MaxDiskSize=0'
+            '.Set CompressionType=MSZIP'
+            '.Set Cabinet=on'
+            '.Set Compress=on'
+            ".Set CabinetNameTemplate=USBAudio2-ACX-$buildPlatform.cab"
+            ".Set DiskDirectoryTemplate=`"$release`""
+            '.Set InfFileName=NUL'
+            '.Set RptFileName=NUL'
+            ".Set DestinationDir=$buildPlatform"
+            "`"$driver\USBAudioAcxDriver\USBAudio2-ACX.inf`""
+            "`"$driver\USBAudioAcxDriver\USBAudio2-ACX.sys`""
+            "`"$driver\USBAudio2-ACX.pdb`""
+        ) | Set-Content $directives -Encoding ascii
+        & "$env:SystemRoot\System32\makecab.exe" /F $directives | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "The .cab file for $buildPlatform couldn't be made." }
+        Remove-Item $directives
+
+        $cab = Join-Path $release "USBAudio2-ACX-$buildPlatform.cab"
+        Invoke-Sign $cab
+        Write-Host "Made $cab"
+        continue
+    }
+
+    # The ARM64EC build makes a DLL that both ARM64 and x64 music programs can load.
+    $asioPlatform = if ($buildPlatform -eq 'ARM64') { 'ARM64EC' } else { 'x64' }
+    Invoke-Build 'uac2-asio\USBAsio.sln' $asioPlatform
+    Invoke-Build 'uac2-control-panel\VaskiUSBAsioControlPanel.sln' $buildPlatform
+    Invoke-Sign (Join-Path $out "USBAsio\$asioPlatform\Release\VaskiUSBAsio.dll"), (Join-Path $out "uac2-control-panel\$buildPlatform\Release\VaskiUSBAsioControlPanel.exe")
+
+    # Always rebuild the setup program, because it holds copies of the other files.
+    $options = @('/t:Rebuild')
+    $name = "VaskiUSBAudioSetup-$buildPlatform-test.exe"
+    if ($SignedDriverPath) {
+        $inf = @(Get-ChildItem (Join-Path $SignedDriverPath $buildPlatform) -Recurse -File -Filter 'USBAudio2-ACX.inf')
+        if ($inf.Count -ne 1) { throw "There must be one USBAudio2-ACX.inf in the folder $buildPlatform of $SignedDriverPath." }
+        $catalog = Get-AuthenticodeSignature (Join-Path $inf[0].DirectoryName 'USBAudio2-ACX.cat')
+        if (($catalog.Status -ne 'Valid') -or ($catalog.SignerCertificate.Subject -notlike '*Microsoft Windows Hardware Compatibility Publisher*')) {
+            throw "Microsoft didn't sign the driver in $($inf[0].DirectoryName)."
+        }
+        $options += "/p:SignedDriverFolder=$($inf[0].DirectoryName)"
+        $name = "VaskiUSBAudioSetup-$buildPlatform.exe"
+    }
+    Invoke-Build 'setup\VaskiUSBAudioSetup.sln' $buildPlatform $options
+
+    $setup = Join-Path $release $name
+    Copy-Item (Join-Path $out "setup\$buildPlatform\Release\VaskiUSBAudioSetup.exe") $setup -Force
+    Invoke-Sign $setup
+    Write-Host "Made $setup" -ForegroundColor Green
+}
