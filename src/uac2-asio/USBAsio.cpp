@@ -51,6 +51,9 @@ static constexpr double c_TwoRaisedTo32Reciprocal = 1. / c_TwoRaisedTo32;
 
 #define ASIODRV_NAME            _T("USBAsio.dll")
 #define CONTROLPANELPROGRAMNAME L"USBAsioControlPanel.exe"
+#define PRODUCT_NAME            _T("Vaski USB Audio")
+
+// The name in the list of drivers of a music application. This is the only place where users see the word ASIO.
 #define DRIVER_NAME_8b "Vaski USB ASIO"
 #define DRIVER_NAME _T(DRIVER_NAME_8b)
 
@@ -150,7 +153,7 @@ HRESULT RegisterAsioDriver()
     {
         TCHAR message[ERROR_MESSAGE_LENGTH] = {0};
         _stprintf_s(message, ERROR_MESSAGE_LENGTH, TEXT("Register Server failed ! (%d)"), result);
-        MessageBox(nullptr, message, DRIVER_NAME, MB_OK);
+        MessageBox(nullptr, message, PRODUCT_NAME, MB_OK);
     }
 
     return result;
@@ -164,7 +167,7 @@ HRESULT UnregisterAsioDriver()
     {
         TCHAR message[ERROR_MESSAGE_LENGTH] = {0};
         _stprintf_s(message, ERROR_MESSAGE_LENGTH, TEXT("Unregister Server failed ! (%d)"), result);
-        MessageBox(nullptr, message, DRIVER_NAME, MB_OK);
+        MessageBox(nullptr, message, PRODUCT_NAME, MB_OK);
     }
 
     return result;
@@ -399,7 +402,7 @@ void CUSBAsio::SetErrorMessage(UINT messageId)
     // The texts are in this DLL, not in the program that uses it.
     if (LoadString(GetOwnModule(), messageId, m_errorMessage, ERROR_MESSAGE_LENGTH) == 0)
     {
-        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, _T("USB ASIO driver error."));
+        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, PRODUCT_NAME _T(" error."));
     }
 }
 
@@ -1861,7 +1864,7 @@ bool CUSBAsio::ThreadStart()
     if (m_workerThread == nullptr)
     {
         m_workerState.reset();
-        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, _T("Could not create the ASIO audio thread."));
+        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, _T("Could not create the audio thread."));
         return false;
     }
     if (m_threadPriority == -2)

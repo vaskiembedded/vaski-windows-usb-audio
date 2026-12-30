@@ -492,11 +492,11 @@ bool ShowStatus(HWND dialog)
         }
         else
         {
-            text += ProgramName(sharing.OwnerProcessId) + ((sharing.Owner == UACDeviceOwner::Asio) ? L" has the device to itself (ASIO)." : L" has the device to itself (exclusive mode).");
+            text += ProgramName(sharing.OwnerProcessId) + ((sharing.Owner == UACDeviceOwner::Asio) ? L" has the device to itself." : L" has the device to itself (exclusive mode).");
         }
         if (g_devices.size() > 1)
         {
-            text += (g_devicePath == AsioDevicePath()) ? L" ASIO programs use this device." : L" ASIO programs use another device. Press Apply to let them use this one.";
+            text += (g_devicePath == AsioDevicePath()) ? L" Music programs use this device." : L" Music programs use another device. Press Apply to let them use this one.";
         }
     }
 
@@ -612,7 +612,7 @@ bool Apply(HWND dialog)
 
     if (g_isPicked && (g_devicePath != g_savedAsioPath) && !SaveAsioDevice(g_devicePath))
     {
-        problems += L"The device for ASIO programs couldn't be changed.\n";
+        problems += L"The device for music programs couldn't be changed.\n";
     }
 
     if (sampleRate != 0)

@@ -15,7 +15,7 @@ Class=MEDIA
 ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%ManufacturerName%
 CatalogFile=USBAudio2-ACX.cat
-DriverVer=12/30/2026,0.1.0.14
+DriverVer=12/30/2026,0.1.0.15
 PnpLockDown=1
 
 [DestinationDirs]
@@ -124,7 +124,6 @@ KSNAME_RenderDevice000="RenderDevice000"
 KSNAME_CaptureDevice000="CaptureDevice000"
 
 SPSVCINST_ASSOCSERVICE= 0x00000002
-ProviderName = "Microsoft Corporation"
 
 Proxy.CLSID         = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO    = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
