@@ -1,8 +1,7 @@
-# You must obtain the ASIO SDK directly from Steinberg, and have 
-# a license with Steinberg.
+# Download the ASIO SDK from Steinberg. This project uses it under GPL version 3.
 # https://www.steinberg.net/developers/
 #
-# The ASIO SDK files must not be uploaded to this repo
+# The ASIO SDK files are not kept in this repo
 
 *.h
 *.cpp

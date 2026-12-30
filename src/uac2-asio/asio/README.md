@@ -1,6 +1,6 @@
 # Steinberg ASIO SDK
 
-After you have obtained a license from Steinberg, the ASIO SDK files go in this folder. Use ASIO SDK 2.3.5 or later. The build stops with an error if the files here come from an older SDK.
+The ASIO SDK files go in this folder. Download the SDK from [Steinberg](https://www.steinberg.net/developers/). Use ASIO SDK 2.3.5 or later. The build stops with an error if the files here come from an older SDK.
 
 Copy these files from the SDK's `common` folder, without changing them:
 
@@ -16,7 +16,9 @@ wxdebug.h
 
 ## Rights
 
-In case of accidental upload, the MIT license for this repo does not apply to any Steinberg ASIO SDK files, regardless of where they are located in this repo.
+Steinberg offers the ASIO SDK under the Steinberg ASIO License or the GNU General Public License version 3. This project uses it under GPL version 3. See [NOTICE.md](../../../NOTICE.md).
+
+The SDK files are not part of this repo, and git ignores them here.
 
 ## Trademark
 

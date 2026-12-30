@@ -27,7 +27,7 @@
   <!-- ============================== Links ============================== -->
 
   <!-- PLACEHOLDER: the license the installer links to -->
-  <?define LicenseUrl = "https://github.com/microsoft/low-latency-audio/blob/main/LICENSE" ?>
+  <?define LicenseUrl = "https://github.com/vaskiembedded/vaski-windows-usb-audio/blob/main/LICENSE" ?>
 
   <!-- PLACEHOLDER: the support link in Installed apps -->
   <?define HelpUrl = "https://aka.ms/asio" ?>

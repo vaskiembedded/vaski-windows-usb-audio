@@ -1,8 +1,8 @@
-// Copyright (c) Microsoft Corporation.
-// Licensed under the MIT License
+// Copyright (c) 2026 Vaski Embedded BV
+// SPDX-License-Identifier: GPL-3.0-only
 // ============================================================================
-// This is part of the Microsoft Low-Latency Audio driver project.
-// Further information: https://aka.ms/asio
+// This is part of Vaski Windows USB Audio, which is based on the Microsoft
+// Low-Latency Audio driver project. See LICENSE and NOTICE.md.
 // ============================================================================
 
 /*++
