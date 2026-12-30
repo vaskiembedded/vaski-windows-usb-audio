@@ -237,6 +237,33 @@ ACX_PROPERTY_ITEM s_CircuitPropertyItems[] = {
         0,                                        // PVOID Reserved;
         0,                                        // ULONG ControlCb;
         sizeof(UAC_TIMING_STATISTICS),            // ULONG ValueCb;
+    },
+    {
+        &KSPROPSETID_LowLatencyAudio,             // const GUID * Set;
+        toInt(KsPropertyUACLowLatencyAudio::GetSafeMode),
+        ACX_PROPERTY_ITEM_FLAG_GET,               // ULONG Flags;
+        EvtUSBAudioAcxDriverGetSafeMode,          // PFN_ACX_OBJECT_PROCESS_REQUEST EvtAcxObjectProcessRequest;
+        0,                                        // PVOID Reserved;
+        0,                                        // ULONG ControlCb;
+        sizeof(ULONG),                            // ULONG ValueCb;
+    },
+    {
+        &KSPROPSETID_LowLatencyAudio,             // const GUID * Set;
+        toInt(KsPropertyUACLowLatencyAudio::SetSafeMode),
+        ACX_PROPERTY_ITEM_FLAG_SET,               // ULONG Flags;
+        EvtUSBAudioAcxDriverSetSafeMode,          // PFN_ACX_OBJECT_PROCESS_REQUEST EvtAcxObjectProcessRequest;
+        0,                                        // PVOID Reserved;
+        0,                                        // ULONG ControlCb;
+        sizeof(ULONG),                            // ULONG ValueCb;
+    },
+    {
+        &KSPROPSETID_LowLatencyAudio,             // const GUID * Set;
+        toInt(KsPropertyUACLowLatencyAudio::SetOutputReserve),
+        ACX_PROPERTY_ITEM_FLAG_SET,               // ULONG Flags;
+        EvtUSBAudioAcxDriverSetOutputReserve,     // PFN_ACX_OBJECT_PROCESS_REQUEST EvtAcxObjectProcessRequest;
+        0,                                        // PVOID Reserved;
+        0,                                        // ULONG ControlCb;
+        sizeof(ULONG),                            // ULONG ValueCb;
     }
 };
 

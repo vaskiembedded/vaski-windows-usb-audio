@@ -39,6 +39,7 @@ Environment:
 #define UAC_DEFAULT_OUTPUT_FRAME_DELAY           0
 #define UAC_DEFAULT_DELAYED_OUTPUT_BUFFER_SWITCH 0
 #define UAC_DEFAULT_ASIO_BUFFER_SIZE             512
+#define UAC_DEFAULT_SAFE_MODE                    1
 #define UAC_DEFAULT_IN_BUFFER_OPERATION_OFFSET   0x90000000
 #define UAC_DEFAULT_IN_HUB_OFFSET                0
 #define UAC_DEFAULT_OUT_HUB_OFFSET               0
@@ -141,6 +142,9 @@ enum class KsPropertyUACLowLatencyAudio
     GetSharingState = 19,
     SetDefaultSampleRate = 20,
     GetTimingStatistics = 21,
+    GetSafeMode = 22,
+    SetSafeMode = 23,
+    SetOutputReserve = 24, // For measurements, not saved
 };
 
 constexpr int toInt(KsPropertyUACLowLatencyAudio Property)

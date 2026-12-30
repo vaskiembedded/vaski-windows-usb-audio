@@ -16,7 +16,8 @@ Abstract:
     A single dialog for the settings of the USB audio device:
 
     - the sample rate of ordinary Windows sound, which the driver restores after an exclusive mode or ASIO application
-    - the ASIO buffer size
+    - the buffer size of ASIO applications, which also sets how much the driver itself buffers for other programs
+    - Safe Mode, which keeps more output queued
     - the stereo output that Windows uses by default
 
     The ASIO driver starts this program, by its file name, when an application opens the ASIO control panel.
@@ -94,6 +95,7 @@ struct DeviceState
 {
     ULONG             supportedSampleRates;
     ULONG             bufferSize;
+    ULONG             safeMode;
     UAC_SHARING_STATE sharing;
 };
 
@@ -135,6 +137,10 @@ DWORD ReadState(DeviceState & state)
     if (error == ERROR_SUCCESS)
     {
         error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::GetBufferPeriod, false, &state.bufferSize, sizeof(state.bufferSize));
+    }
+    if (error == ERROR_SUCCESS)
+    {
+        error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::GetSafeMode, false, &state.safeMode, sizeof(state.safeMode));
     }
     if (error == ERROR_SUCCESS)
     {
@@ -487,7 +493,9 @@ void Load(HWND dialog)
         }
     }
 
-    for (int control : {IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_OUTPUT, IDOK, IDC_APPLY})
+    CheckDlgButton(dialog, IDC_SAFE_MODE, (g_state.safeMode != 0) ? BST_CHECKED : BST_UNCHECKED);
+
+    for (int control : {IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_SAFE_MODE, IDC_OUTPUT, IDOK, IDC_APPLY})
     {
         EnableWindow(GetDlgItem(dialog, control), available);
     }
@@ -523,11 +531,26 @@ bool Apply(HWND dialog)
         const DWORD error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetBufferPeriod, true, &value, sizeof(value));
         if (error == ERROR_BUSY)
         {
-            problems += L"The ASIO buffer size can't be changed while a program uses the mixer in exclusive mode.\n";
+            problems += L"The buffer size can't be changed while a program uses the mixer in exclusive mode.\n";
         }
         else if (error != ERROR_SUCCESS)
         {
-            problems += L"The ASIO buffer size couldn't be changed.\n";
+            problems += L"The buffer size couldn't be changed.\n";
+        }
+    }
+
+    const ULONG safeMode = (IsDlgButtonChecked(dialog, IDC_SAFE_MODE) == BST_CHECKED) ? 1 : 0;
+    if (safeMode != g_state.safeMode)
+    {
+        ULONG       value = safeMode;
+        const DWORD error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetSafeMode, true, &value, sizeof(value));
+        if (error == ERROR_BUSY)
+        {
+            problems += L"Safe Mode can't be changed while a program uses the mixer in exclusive mode.\n";
+        }
+        else if (error != ERROR_SUCCESS)
+        {
+            problems += L"Safe Mode couldn't be changed.\n";
         }
     }
 

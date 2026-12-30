@@ -73,6 +73,20 @@ static const UAC_DRIVER_FLAGS g_DriverSettingsTable[] = {
     {0, {4, 4, 0xb0000007, 0x90000000}},
 };
 
+// High speed and SuperSpeed devices use these values instead of the ones for USB 2.0 in the table above.
+//
+// Each transfer covers 1 ms, so the input arrives in steps of 1 ms for every buffer size. The output is written ahead of
+// the input by one transfer plus the reserve, which is the time that a late client or mixing thread can use up before
+// the output has a gap. Safe Mode selects the larger reserve.
+static constexpr ULONG c_framesPerTransfer = 1;
+static constexpr ULONG c_transfersInFlight = UAC_MAX_IRP_NUMBER;
+static constexpr ULONG c_outputReserveFlags = 0xf0000000; // As in the table, but in units of 1/8 ms
+static constexpr ULONG c_safeOutputReserve = 2 * 8;
+static constexpr ULONG c_safeOutputReserveLargeBuffer = 3 * 8;
+static constexpr ULONG c_largeBufferPeriod = 384;
+static constexpr ULONG c_minimumOutputReserve = 0;
+static constexpr ULONG c_maximumOutputReserve = 4 * 8; // Larger values of the override select the normal reserve
+
 static const int g_SettingsCount = sizeof(g_DriverSettingsTable) / sizeof(g_DriverSettingsTable[0]);
 
 // INTERNAL_PARAMETERS Registry Value Name
@@ -89,6 +103,7 @@ static const WCHAR c_OutputHubOffsetName[] = L"OutputHubOffset";
 static const WCHAR c_BufferThreadPriorityName[] = L"BufferThreadPriority";
 static const WCHAR c_ClassicFramesPerIrp2Name[] = L"ClassicFramesPerIrp2";
 static const WCHAR c_SuggestedBufferPeriodName[] = L"SuggestedBufferPeriod";
+static const WCHAR c_SafeModeName[] = L"SafeMode";
 static const WCHAR c_AsioDeviceName[] = L"AsioDevice";
 static const WCHAR c_SampleRateName[] = L"SampleRate";
 
@@ -4833,8 +4848,58 @@ NTSTATUS AudioIsochronousEngine::GetBufferPeriod(
 
 PAGED_CODE_SEG
 _Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::GetSafeMode(
+    ULONG & safeMode
+)
+{
+    PAGED_CODE();
+
+    AcquireStreamWaitLock();
+    safeMode = m_audioStreamPropertySet.InternalParameters.SafeMode;
+    ReleaseStreamWaitLock();
+
+    return STATUS_SUCCESS;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::SetSafeMode(
+    ULONG safeMode
+)
+{
+    PAGED_CODE();
+
+    return ChangeBuffering(nullptr, &safeMode, nullptr);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::SetOutputReserve(
+    ULONG outputReserve
+)
+{
+    PAGED_CODE();
+
+    return ChangeBuffering(nullptr, nullptr, &outputReserve);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
 NTSTATUS AudioIsochronousEngine::SetBufferPeriod(
     ULONG bufferPeriod
+)
+{
+    PAGED_CODE();
+
+    return ChangeBuffering(&bufferPeriod, nullptr, nullptr);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::ChangeBuffering(
+    const ULONG * newBufferPeriod,
+    const ULONG * newSafeMode,
+    const ULONG * newOutputReserve
 )
 {
     NTSTATUS status = STATUS_SUCCESS;
@@ -4843,7 +4908,13 @@ NTSTATUS AudioIsochronousEngine::SetBufferPeriod(
 
     AcquireStreamWaitLock();
 
-    if (bufferPeriod != m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod)
+    const ULONG bufferPeriod = (newBufferPeriod != nullptr) ? *newBufferPeriod : m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod;
+    const ULONG safeMode = (newSafeMode != nullptr) ? ((*newSafeMode != 0) ? 1 : 0) : m_audioStreamPropertySet.InternalParameters.SafeMode;
+    const ULONG outputReserve = (newOutputReserve != nullptr) ? *newOutputReserve : m_outputReserveOverride;
+
+    if ((bufferPeriod != m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod) ||
+        (safeMode != m_audioStreamPropertySet.InternalParameters.SafeMode) ||
+        (outputReserve != m_outputReserveOverride))
     {
         // Reject a period that isn't in the settings table before stopping anything, so a bad request leaves running streams alone.
         bool isSupportedPeriod = false;
@@ -4865,6 +4936,9 @@ NTSTATUS AudioIsochronousEngine::SetBufferPeriod(
         {
             StopIsoStream();
         }
+
+        m_audioStreamPropertySet.InternalParameters.SafeMode = safeMode;
+        m_outputReserveOverride = outputReserve;
 
         status = UpdateFramesPerIrp(bufferPeriod);
         IF_FAILED_JUMP(status, Exit_BeforeWaitLockRelease);
@@ -5382,6 +5456,8 @@ NTSTATUS AudioIsochronousEngine::UpdateFramesPerIrp(
     if (m_deviceContext->IsDeviceHighSpeed || m_deviceContext->IsDeviceSuperSpeed)
     {
         // USB 2.0 or USB 3.0
+        m_audioStreamPropertySet.InternalParameters.ClassicFramesPerIrp2 = c_framesPerTransfer;
+        m_audioStreamPropertySet.InternalParameters.MaxIrpNumber = c_transfersInFlight;
         m_audioStreamPropertySet.ClassicFramesPerIrp = m_audioStreamPropertySet.InternalParameters.ClassicFramesPerIrp2;
     }
     else
@@ -5423,6 +5499,17 @@ NTSTATUS AudioIsochronousEngine::UpdateBufferOperationOffset(
         }
     }
 
+    if (m_deviceContext->IsDeviceHighSpeed || m_deviceContext->IsDeviceSuperSpeed)
+    {
+        ULONG outputReserve = m_outputReserveOverride;
+        if (outputReserve > c_maximumOutputReserve)
+        {
+            outputReserve = (m_audioStreamPropertySet.InternalParameters.SafeMode == 0) ? c_minimumOutputReserve : (bufferPeriod >= c_largeBufferPeriod) ? c_safeOutputReserveLargeBuffer
+                                                                                                                                                         : c_safeOutputReserve;
+        }
+        m_audioStreamPropertySet.InternalParameters.OutputBufferOperationOffset = c_outputReserveFlags | outputReserve;
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -5431,6 +5518,9 @@ _Use_decl_annotations_
 NTSTATUS AudioIsochronousEngine::LoadInternalParametersFromDeviceRegistry()
 {
     PAGED_CODE();
+
+    // Drivers before Safe Mode did not save it.
+    m_audioStreamPropertySet.InternalParameters.SafeMode = UAC_DEFAULT_SAFE_MODE;
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC!");
 
@@ -5476,6 +5566,7 @@ NTSTATUS AudioIsochronousEngine::LoadInternalParametersFromDeviceRegistry()
             {c_BufferThreadPriorityName, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.BufferThreadPriority)},
             {c_ClassicFramesPerIrp2Name, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.ClassicFramesPerIrp2)},
             {c_SuggestedBufferPeriodName, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod)},
+            {c_SafeModeName, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.SafeMode)},
         };
 
         const ULONG internalParametersNameAndDataAddressTableSize = SIZEOF_ARRAY(internalParametersNameAndDataAddressTable);
@@ -5527,6 +5618,7 @@ NTSTATUS AudioIsochronousEngine::LoadInternalParametersFromDeviceRegistry()
         m_audioStreamPropertySet.InternalParameters.BufferThreadPriority = UAC_DEFAULT_BUFFER_THREAD_PRIORITY;
         m_audioStreamPropertySet.InternalParameters.ClassicFramesPerIrp2 = UAC_DEFAULT_CLASSIC_FRAMES_PER_IRP;
         m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod = UAC_DEFAULT_SUGGESTED_BUFFER_PERIOD;
+        m_audioStreamPropertySet.InternalParameters.SafeMode = UAC_DEFAULT_SAFE_MODE;
 
         RETURN_NTSTATUS_IF_FAILED(SaveInternalParametersToDeviceRegistry());
     }
@@ -5587,6 +5679,7 @@ NTSTATUS AudioIsochronousEngine::SaveInternalParametersToDeviceRegistry()
         {c_BufferThreadPriorityName, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.BufferThreadPriority)},
         {c_ClassicFramesPerIrp2Name, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.ClassicFramesPerIrp2)},
         {c_SuggestedBufferPeriodName, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod)},
+        {c_SafeModeName, reinterpret_cast<DWORD *>(&m_audioStreamPropertySet.InternalParameters.SafeMode)},
     };
 
     const ULONG internalParametersNameAndDataAddressTableSize = SIZEOF_ARRAY(internalParametersNameAndDataAddressTable);

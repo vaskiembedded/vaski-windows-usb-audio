@@ -731,6 +731,31 @@ class AudioIsochronousEngine
     PAGED_CODE_SEG
     _Success_(NT_SUCCESS(return))
     NTSTATUS
+    GetSafeMode(
+        _Out_ ULONG & safeMode
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS
+    SetSafeMode(
+        _In_ ULONG safeMode
+    );
+
+    // For measurements: replaces the output reserve of Safe Mode, in 1/8 ms, until the driver is unloaded.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS
+    SetOutputReserve(
+        _In_ ULONG outputReserve
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS
     GetInputLatency(
         _Out_ LONG & inputLatency
     );
@@ -1066,6 +1091,14 @@ class AudioIsochronousEngine
 
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
+    NTSTATUS ChangeBuffering(
+        _In_opt_ const ULONG * newBufferPeriod,
+        _In_opt_ const ULONG * newSafeMode,
+        _In_opt_ const ULONG * newOutputReserve
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
     NTSTATUS UpdateFramesPerIrp(
         _In_ ULONG bufferPeriod
     );
@@ -1167,6 +1200,7 @@ class AudioIsochronousEngine
     ULONG                          m_exclusiveOutputStreams{0};
     bool                           m_exclusiveInputFormatSet{false}; // One of the owner's streams has set the format
     bool                           m_exclusiveOutputFormatSet{false};
+    ULONG                          m_outputReserveOverride{MAXULONG}; // See SetOutputReserve
     ULONG                          m_defaultSampleRate{UAC_DEFAULT_SAMPLE_RATE};
     DEVICE_FORMAT                  m_ordinaryFormat{}; // Valid while the device has an owner
     WDFFILEOBJECT                  m_resetRequestOwner{};

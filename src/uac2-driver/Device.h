@@ -235,6 +235,9 @@ typedef struct _INTERNAL_PARAMETERS
     // 8x for >= 200 kHz and < 400 kHz,
     // and 16x for >= 400 kHz.
     ULONG SuggestedBufferPeriod;
+
+    // Nonzero keeps more output queued, so that a late client is less likely to cause a gap, at the cost of latency.
+    ULONG SafeMode;
 } INTERNAL_PARAMETERS;
 
 typedef struct _AUDIO_STREAM_PROPERTY_SET
@@ -541,6 +544,15 @@ EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverSetDefaultSampleRate;
 
 PAGED_CODE_SEG
 EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverGetTimingStatistics;
+
+PAGED_CODE_SEG
+EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverGetSafeMode;
+
+PAGED_CODE_SEG
+EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverSetSafeMode;
+
+PAGED_CODE_SEG
+EVT_ACX_OBJECT_PROCESS_REQUEST EvtUSBAudioAcxDriverSetOutputReserve;
 
 __drv_maxIRQL(DISPATCH_LEVEL)
 NONPAGED_CODE_SEG

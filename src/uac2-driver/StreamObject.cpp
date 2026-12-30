@@ -1038,11 +1038,15 @@ _Use_decl_annotations_
 PAGED_CODE_SEG
 bool StreamObject::IsOverrideIgnoreEstimation()
 {
-    bool overrideIgnoreEstimation = false;
-
     PAGED_CODE();
 
     ASSERT(m_mixingEngineThread != nullptr);
+
+    //
+    // The estimation spreads the packets of a long transfer over the time until the next one completes. With transfers of
+    // 1 ms it only makes the input a transfer later. The loops without ASIO count on that delay for their output reserve.
+    //
+    const bool overrideIgnoreEstimation = m_deviceContext->UsbAudioConfiguration->IsEnableASIO() && (m_audioIsochronousEngine->GetAudioStreamPropertySet().ClassicFramesPerIrp == 1);
 
     // if(m_audioIsochronousEngine->GetAsioBufferObject() != nullptr && (m_mixingEngineThread->GetCurrentTimerResolution * 2) > (m_audioIsochronousEngine->GetAsioBufferObject().BufferPeriod * 10000000 / m_audioIsochronousEngine->GetAudioStreamPropertySet().AudioProperty.SampleRate)){
     // 	overrideIgnoreEstimation = true;
@@ -2092,6 +2096,13 @@ void StreamObject::MixingEngineThreadMain(
                 if (!safetyOffsetApplied)
                 {
                     ULONGLONG outAdjustedBuffersCount = (outBuffersTotalCount << (outputInterval - 1));
+
+                    if (hasInputIsochronousInterface && hasOutputIsochronousInterface)
+                    {
+                        // The offset is the lead over the input, some of which this loop may have processed already.
+                        const LONGLONG lead = (m_outputProcessedPacket << (outputInterval - 1)) - (m_inputProcessedPacket << (inputInterval - 1));
+                        outAdjustedBuffersCount = (lead > 0) ? static_cast<ULONGLONG>(lead) : 0ULL;
+                    }
 
                     ULONG safetyOffsetFrame = m_audioIsochronousEngine->GetAsioBufferObject() != nullptr ? (m_audioIsochronousEngine->GetUsbLatency().OutputOffsetFrame) : (outputPacketsPerIrp + m_audioIsochronousEngine->GetUsbLatency().OutputOffsetFrame);
                     // The buffer has not yet been processed by this thread.

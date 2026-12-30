@@ -624,6 +624,9 @@ TransferObject::SetUrbIsochronousParametersOutput(
         m_urb->UrbIsochronousTransfer.TransferFlags = USBD_TRANSFER_DIRECTION_OUT | (asap ? USBD_START_ISO_TRANSFER_ASAP : 0);
         m_urb->UrbIsochronousTransfer.TransferBufferLength = m_streamObject->CalculateTransferSizeAndSetURB(m_index, m_urb, startFrame, m_numIsoPackets, GetLockDelayCount(), &m_asyncPacketsCount, &m_syncPacketsCount);
 
+        // Send silence, rather than the previous contents, for what isn't written in time.
+        RtlZeroMemory(m_dataBuffer, min(m_urb->UrbIsochronousTransfer.TransferBufferLength, (ULONG)m_maxXferSize));
+
         DecrementLockDelayCount();
 
         for (ULONG i = 0; i < m_urb->UrbIsochronousTransfer.NumberOfPackets; ++i)

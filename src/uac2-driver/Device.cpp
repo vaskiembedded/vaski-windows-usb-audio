@@ -2117,6 +2117,103 @@ VOID EvtUSBAudioAcxDriverGetTimingStatistics(
 
 PAGED_CODE_SEG
 _Use_decl_annotations_
+VOID EvtUSBAudioAcxDriverGetSafeMode(
+    WDFOBJECT  object,
+    WDFREQUEST request
+)
+{
+    NTSTATUS               status = STATUS_NOT_SUPPORTED;
+    ULONG_PTR              outDataCb = 0;
+    ACX_REQUEST_PARAMETERS params{};
+
+    PAGED_CODE();
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
+
+    ACX_REQUEST_PARAMETERS_INIT(&params);
+    AcxRequestGetParameters(request, &params);
+
+    CODEC_CIRCUIT_CONTEXT * circuitContext = GetCircuitContext((ACXCIRCUIT)object);
+
+    if ((circuitContext == nullptr) || (params.Parameters.Property.Verb != AcxPropertyVerbGet) || (params.Parameters.Property.Value == nullptr) || (params.Parameters.Property.ValueCb < sizeof(ULONG)))
+    {
+        status = STATUS_INVALID_PARAMETER;
+    }
+    else if (circuitContext->AudioIsochronousEngine != nullptr)
+    {
+        status = circuitContext->AudioIsochronousEngine->GetSafeMode(*static_cast<ULONG *>(params.Parameters.Property.Value));
+        outDataCb = NT_SUCCESS(status) ? sizeof(ULONG) : 0;
+    }
+
+    WdfRequestCompleteWithInformation(request, status, outDataCb);
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+VOID EvtUSBAudioAcxDriverSetSafeMode(
+    WDFOBJECT  object,
+    WDFREQUEST request
+)
+{
+    NTSTATUS               status = STATUS_NOT_SUPPORTED;
+    ULONG_PTR              outDataCb = 0;
+    ACX_REQUEST_PARAMETERS params{};
+
+    PAGED_CODE();
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
+
+    ACX_REQUEST_PARAMETERS_INIT(&params);
+    AcxRequestGetParameters(request, &params);
+
+    CODEC_CIRCUIT_CONTEXT * circuitContext = GetCircuitContext((ACXCIRCUIT)object);
+
+    if ((circuitContext == nullptr) || (params.Parameters.Property.Verb != AcxPropertyVerbSet) || (params.Parameters.Property.Value == nullptr) || (params.Parameters.Property.ValueCb < sizeof(ULONG)))
+    {
+        status = STATUS_INVALID_PARAMETER;
+    }
+    else if (circuitContext->AudioIsochronousEngine != nullptr)
+    {
+        status = circuitContext->AudioIsochronousEngine->SetSafeMode(*static_cast<ULONG *>(params.Parameters.Property.Value));
+    }
+
+    WdfRequestCompleteWithInformation(request, status, outDataCb);
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+VOID EvtUSBAudioAcxDriverSetOutputReserve(
+    WDFOBJECT  object,
+    WDFREQUEST request
+)
+{
+    NTSTATUS               status = STATUS_NOT_SUPPORTED;
+    ULONG_PTR              outDataCb = 0;
+    ACX_REQUEST_PARAMETERS params{};
+
+    PAGED_CODE();
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
+
+    ACX_REQUEST_PARAMETERS_INIT(&params);
+    AcxRequestGetParameters(request, &params);
+
+    CODEC_CIRCUIT_CONTEXT * circuitContext = GetCircuitContext((ACXCIRCUIT)object);
+
+    if ((circuitContext == nullptr) || (params.Parameters.Property.Verb != AcxPropertyVerbSet) || (params.Parameters.Property.Value == nullptr) || (params.Parameters.Property.ValueCb < sizeof(ULONG)))
+    {
+        status = STATUS_INVALID_PARAMETER;
+    }
+    else if (circuitContext->AudioIsochronousEngine != nullptr)
+    {
+        status = circuitContext->AudioIsochronousEngine->SetOutputReserve(*static_cast<ULONG *>(params.Parameters.Property.Value));
+    }
+
+    WdfRequestCompleteWithInformation(request, status, outDataCb);
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
 VOID EvtUSBAudioAcxDriverSetDefaultSampleRate(
     WDFOBJECT  object,
     WDFREQUEST request
