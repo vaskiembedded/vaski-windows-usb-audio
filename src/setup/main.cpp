@@ -551,11 +551,11 @@ void CopyOldSettings()
             for (DWORD index = 0; RegEnumKeyExW(oldKey, index, name, &length, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS; ++index)
             {
                 HKEY  model = nullptr;
-                DWORD made = 0;
+                DWORD settings = 0;
                 if ((_wcsnicmp(name, c_Models, ARRAYSIZE(c_Models) - 1) == 0) &&
-                    (RegCreateKeyExW(newKey, name, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &model, &made) == ERROR_SUCCESS))
+                    (RegCreateKeyExW(newKey, name, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &model, nullptr) == ERROR_SUCCESS)) // RegCopyTree also copies the permissions
                 {
-                    if (made == REG_CREATED_NEW_KEY)
+                    if ((RegQueryInfoKeyW(model, nullptr, nullptr, nullptr, &settings, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) && (settings == 0))
                     {
                         RegCopyTreeW(oldKey, name, model);
                     }

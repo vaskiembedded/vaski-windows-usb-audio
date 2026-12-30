@@ -117,6 +117,9 @@ static constexpr DeviceDelay c_DeviceDelays[] = {
     {0xAA54, 0x7F0B, 44100, 180}, // Rodec MX Modular
     {0xAA54, 0x7F0B, 48000, 150},
     {0xAA54, 0x7F0B, 96000, 180},
+    {0xAA54, 0x7F8C, 44100, 120}, // Rodec One
+    {0xAA54, 0x7F8C, 48000, 115},
+    {0xAA54, 0x7F8C, 96000, 140},
 };
 
 static HMODULE GetOwnModule()
