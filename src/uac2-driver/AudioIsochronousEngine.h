@@ -1225,6 +1225,44 @@ class AudioIsochronousEngine
         _Out_ ULONG &  sampleRate
     );
 
+    // Windows keeps the settings of a device per USB port. The driver keeps a copy of those that the user changed last, for
+    // each device model, so that they also apply when the device is connected to a port where it hasn't been before.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS OpenSharedSettingsKey(
+        _Out_ WDFKEY & sharedKey
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    NTSTATUS SaveSharedSetting(
+        _In_ PCWSTR name,
+        _In_ ULONG  value
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS LoadSharedSetting(
+        _In_ PCWSTR   name,
+        _Out_ ULONG & value
+    );
+
+    // Makes the setting of this port the shared one if there is none yet.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    void InitializeSharedSetting(
+        _In_ PCWSTR name,
+        _In_ ULONG  value
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    static bool IsSupportedBufferPeriod(
+        _In_ ULONG bufferPeriod
+    );
+
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
     _Success_(NT_SUCCESS(return))

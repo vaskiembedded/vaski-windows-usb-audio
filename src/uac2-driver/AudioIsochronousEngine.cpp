@@ -4481,6 +4481,8 @@ AudioIsochronousEngine::SetDefaultSampleRate(
     bool     changeNow = false;
     if (NT_SUCCESS(status))
     {
+        SaveSharedSetting(c_SampleRateName, sampleRate);
+
         m_defaultSampleRate = sampleRate;
         if (IsOwnedByAnother(nullptr))
         {
@@ -5374,6 +5376,8 @@ NTSTATUS AudioIsochronousEngine::ChangeBuffering(
 
         // Save it now. The save on removal doesn't happen when Windows shuts down.
         SaveInternalParametersToDeviceRegistry();
+        SaveSharedSetting(c_SuggestedBufferPeriodName, bufferPeriod);
+        SaveSharedSetting(c_SafeModeName, safeMode);
 
         status = STATUS_SUCCESS;
     }
@@ -5978,6 +5982,9 @@ NTSTATUS AudioIsochronousEngine::LoadInternalParametersFromDeviceRegistry()
     // Drivers before Safe Mode did not save it.
     m_audioStreamPropertySet.InternalParameters.SafeMode = UAC_DEFAULT_SAFE_MODE;
 
+    // Not set below if this is a new port.
+    m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod = 0;
+
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC!");
 
     {
@@ -6057,7 +6064,8 @@ NTSTATUS AudioIsochronousEngine::LoadInternalParametersFromDeviceRegistry()
     }
 
     // Check InternalParameters
-    bool isValid = IsValidInternalParameters(m_audioStreamPropertySet.InternalParameters);
+    const bool isValid = IsValidInternalParameters(m_audioStreamPropertySet.InternalParameters) &&
+                         IsSupportedBufferPeriod(m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod);
 
     if (!isValid)
     {
@@ -6076,7 +6084,22 @@ NTSTATUS AudioIsochronousEngine::LoadInternalParametersFromDeviceRegistry()
         m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod = UAC_DEFAULT_SUGGESTED_BUFFER_PERIOD;
         m_audioStreamPropertySet.InternalParameters.SafeMode = UAC_DEFAULT_SAFE_MODE;
 
+        ULONG sharedValue = 0;
+        if (NT_SUCCESS(LoadSharedSetting(c_SuggestedBufferPeriodName, sharedValue)) && IsSupportedBufferPeriod(sharedValue))
+        {
+            m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod = sharedValue;
+        }
+        if (NT_SUCCESS(LoadSharedSetting(c_SafeModeName, sharedValue)))
+        {
+            m_audioStreamPropertySet.InternalParameters.SafeMode = (sharedValue != 0) ? 1 : 0;
+        }
+
         RETURN_NTSTATUS_IF_FAILED(SaveInternalParametersToDeviceRegistry());
+    }
+    else
+    {
+        InitializeSharedSetting(c_SuggestedBufferPeriodName, m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod);
+        InitializeSharedSetting(c_SafeModeName, m_audioStreamPropertySet.InternalParameters.SafeMode);
     }
 
     RETURN_NTSTATUS_IF_FAILED(UpdateFramesPerIrp(m_audioStreamPropertySet.InternalParameters.SuggestedBufferPeriod));
@@ -6318,14 +6341,139 @@ NTSTATUS AudioIsochronousEngine::LoadSampleRateFromRegistry(
     if (NT_SUCCESS(status))
     {
         sampleRate = value;
+        InitializeSharedSetting(c_SampleRateName, sampleRate);
     }
     else if (status == STATUS_OBJECT_NAME_NOT_FOUND)
     {
+        // A new port
         status = STATUS_SUCCESS;
-        sampleRate = UAC_DEFAULT_SAMPLE_RATE;
+        sampleRate = NT_SUCCESS(LoadSharedSetting(c_SampleRateName, value)) ? value : UAC_DEFAULT_SAMPLE_RATE;
     }
 
     return status;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::OpenSharedSettingsKey(
+    WDFKEY & sharedKey
+)
+{
+    WDFKEY parametersKey = nullptr;
+    WDFKEY modelKey = nullptr;
+
+    PAGED_CODE();
+
+    sharedKey = nullptr;
+
+    auto closeKeys = wil::scope_exit(
+        [&]() {
+            if (modelKey != nullptr)
+            {
+                WdfRegistryClose(modelKey);
+            }
+            if (parametersKey != nullptr)
+            {
+                WdfRegistryClose(parametersKey);
+            }
+        }
+    );
+
+    DECLARE_UNICODE_STRING_SIZE(modelName, 32);
+    RETURN_NTSTATUS_IF_FAILED(RtlUnicodeStringPrintf(&modelName, L"VID_%04X&PID_%04X", m_deviceContext->VendorId, m_deviceContext->ProductId));
+
+    RETURN_NTSTATUS_IF_FAILED(WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_READ | KEY_WRITE, WDF_NO_OBJECT_ATTRIBUTES, &parametersKey));
+    RETURN_NTSTATUS_IF_FAILED(WdfRegistryCreateKey(parametersKey, &modelName, KEY_READ | KEY_WRITE, REG_OPTION_NON_VOLATILE, nullptr, WDF_NO_OBJECT_ATTRIBUTES, &modelKey));
+
+    return OpenSubRegistryKey(modelKey, sharedKey);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::SaveSharedSetting(
+    PCWSTR name,
+    ULONG  value
+)
+{
+    WDFKEY         sharedKey = nullptr;
+    UNICODE_STRING valueName{};
+
+    PAGED_CODE();
+
+    NTSTATUS status = OpenSharedSettingsKey(sharedKey);
+    if (NT_SUCCESS(status))
+    {
+        RtlInitUnicodeString(&valueName, name);
+        status = WdfRegistryAssignValue(sharedKey, &valueName, REG_DWORD, sizeof(value), &value);
+        WdfRegistryClose(sharedKey);
+    }
+
+    // The setting itself is saved for this port, so a failure here only matters for a new port.
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! %ls = %u, %!STATUS!", name, value, status);
+
+    return status;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::LoadSharedSetting(
+    PCWSTR  name,
+    ULONG & value
+)
+{
+    WDFKEY         sharedKey = nullptr;
+    UNICODE_STRING valueName{};
+
+    PAGED_CODE();
+
+    value = 0;
+
+    NTSTATUS status = OpenSharedSettingsKey(sharedKey);
+    if (NT_SUCCESS(status))
+    {
+        RtlInitUnicodeString(&valueName, name);
+        status = WdfRegistryQueryULong(sharedKey, &valueName, &value);
+        WdfRegistryClose(sharedKey);
+    }
+
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! %ls = %u, %!STATUS!", name, value, status);
+
+    return status;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+void AudioIsochronousEngine::InitializeSharedSetting(
+    PCWSTR name,
+    ULONG  value
+)
+{
+    ULONG sharedValue = 0;
+
+    PAGED_CODE();
+
+    if (LoadSharedSetting(name, sharedValue) == STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        SaveSharedSetting(name, value);
+    }
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+bool AudioIsochronousEngine::IsSupportedBufferPeriod(
+    ULONG bufferPeriod
+)
+{
+    PAGED_CODE();
+
+    for (ULONG index = 0; index < (ARRAYSIZE(g_DriverSettingsTable) - 1); ++index)
+    {
+        if (g_DriverSettingsTable[index].PeriodFrames == bufferPeriod)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 PAGED_CODE_SEG
