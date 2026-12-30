@@ -24,6 +24,7 @@ Environment:
 --*/
 
 #include "framework.h"
+#include <malloc.h>
 #include <new>
 #include <devioctl.h>
 #include <initguid.h> // Guid definition
@@ -49,7 +50,7 @@ static constexpr double c_TwoRaisedTo32 = 4294967296.;
 static constexpr double c_TwoRaisedTo32Reciprocal = 1. / c_TwoRaisedTo32;
 
 #define ASIODRV_NAME            _T("USBAsio.dll")
-#define CONTROLPANELPROGRAMNAME _T("USBAsioControlPanel.exe")
+#define CONTROLPANELPROGRAMNAME L"USBAsioControlPanel.exe"
 #if defined(_M_ARM64EC) || defined(_M_ARM64)
 #define DRIVER_NAME_8b "Microsoft USB ASIO (ARM64X)"
 #else
@@ -119,6 +120,20 @@ static constexpr DeviceDelay c_DeviceDelays[] = {
     {0xAA54, 0x7F0B, 96000, 180},
 };
 
+static HMODULE GetOwnModule()
+{
+    HMODULE module = nullptr;
+    GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCTSTR>(&GetOwnModule), &module);
+    return module;
+}
+
+// Allocates memory of which the samples, after the header, are aligned for the vector instructions that hosts use.
+static std::shared_ptr<UCHAR> AllocateSampleBuffer(size_t size, size_t headerSize)
+{
+    constexpr size_t alignment = 64;
+    return std::shared_ptr<UCHAR>(static_cast<UCHAR *>(_aligned_offset_malloc(size, alignment, headerSize)), [](UCHAR * memory) { _aligned_free(memory); });
+}
+
 static long GetDeviceDelay(USHORT vendorId, USHORT productId, ULONG sampleRate)
 {
     for (const DeviceDelay & delay : c_DeviceDelays)
@@ -166,7 +181,14 @@ CUSBAsio::CreateInstance(
     HRESULT * result
 )
 {
-    return (CUnknown *)new (std::nothrow) CUSBAsio(unknown, result);
+    try
+    {
+        return (CUnknown *)new (std::nothrow) CUSBAsio(unknown, result);
+    }
+    catch (const std::bad_alloc &)
+    {
+        return nullptr;
+    }
 }
 
 _Use_decl_annotations_
@@ -208,9 +230,7 @@ CUSBAsio::CUSBAsio(
     m_usbDeviceHandle = OpenUsbDevice((const LPGUID)&KSCATEGORY_AUDIO, c_ServiceName, c_ReferenceName, m_desiredPath);
     if (m_usbDeviceHandle == INVALID_HANDLE_VALUE)
     {
-        TCHAR messageString[ERROR_MESSAGE_LENGTH] = {0};
-        LoadString(GetModuleHandle(nullptr), IDS_ERRMSG_CONSTRUCT, messageString, sizeof(messageString) / sizeof(messageString[0]));
-        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, messageString);
+        SetErrorMessage(IDS_ERRMSG_CONSTRUCT);
         return;
     }
 
@@ -230,22 +250,13 @@ CUSBAsio::CUSBAsio(
 
     if (!isSuccess)
     {
-        TCHAR messageString[ERROR_MESSAGE_LENGTH] = {0};
-        LoadString(GetModuleHandle(nullptr), IDS_ERRMSG_CONSTRUCT, messageString, sizeof(messageString) / sizeof(messageString[0]));
-        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, messageString);
+        SetErrorMessage(IDS_ERRMSG_IN_USE);
         CloseHandle(m_usbDeviceHandle);
         m_usbDeviceHandle = INVALID_HANDLE_VALUE;
+        return;
     }
 
     m_threadPriority = 2;
-
-    isSuccess = GetPeriodFrames(m_usbDeviceHandle, &m_blockFrames);
-    if (isSuccess != true)
-    {
-        m_blockFrames = UAC_DEFAULT_ASIO_BUFFER_SIZE;
-    }
-
-    m_callbacks = 0;
 
     isSuccess = ObtainDeviceParameter();
     if (!isSuccess)
@@ -269,17 +280,19 @@ CUSBAsio::CUSBAsio(
 
     m_stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 
-    m_asioResetEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-    m_terminateAsioResetEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-
-    auto beginThreadResult = _beginthreadex(nullptr, 0, AsioResetThread, this, 0, nullptr);
-    ;
-    if (beginThreadResult <= 0)
+    m_messageState = std::make_shared<MessageState>();
+    m_messageState->Self = this;
+    if (m_messageState->Request.try_create(wil::EventOptions::None, nullptr))
     {
-        return;
+        auto threadState = std::make_unique<std::shared_ptr<MessageState>>(m_messageState);
+        auto thread = (HANDLE)_beginthreadex(nullptr, 0, MessageThread, threadState.get(), 0, nullptr);
+        if (thread != nullptr)
+        {
+            threadState.release(); // The thread deletes it.
+            SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+            CloseHandle(thread);
+        }
     }
-    m_asioResetThread = (HANDLE)beginThreadResult;
-    SetThreadPriority(m_asioResetThread, THREAD_PRIORITY_ABOVE_NORMAL);
 
     m_samplePosition = 0;
     m_isActive = false;
@@ -301,9 +314,20 @@ CUSBAsio::CUSBAsio(
 
 CUSBAsio::~CUSBAsio()
 {
-    DWORD result = 0;
+    ReleaseBuffers();
 
-    disposeBuffers();
+    if (m_messageState != nullptr)
+    {
+        {
+            auto lockMessage = m_messageState->Lock.lock();
+            m_messageState->Self = nullptr;
+        }
+        // The thread ends by itself. Waiting for it here would block for ever if it waits for this thread, in the host.
+        if (m_messageState->Request)
+        {
+            m_messageState->Request.SetEvent();
+        }
+    }
 
     if (m_channelInfo != nullptr)
     {
@@ -322,24 +346,6 @@ CUSBAsio::~CUSBAsio()
         ReleaseAsioOwnership(m_usbDeviceHandle);
         CloseHandle(m_usbDeviceHandle);
         m_usbDeviceHandle = INVALID_HANDLE_VALUE;
-    }
-    if (m_terminateAsioResetEvent != nullptr)
-    {
-        if (m_asioResetThread != nullptr)
-        {
-            DWORD timeout = (DWORD)(NOTIFICATION_TIMEOUT) * 2;
-            SetEvent(m_terminateAsioResetEvent);
-            result = WaitForSingleObject(m_asioResetThread, timeout);
-            if (result == WAIT_OBJECT_0)
-            {
-                CloseHandle(m_asioResetThread);
-            }
-        }
-        CloseHandle(m_terminateAsioResetEvent);
-    }
-    if (m_asioResetEvent != nullptr)
-    {
-        CloseHandle(m_asioResetEvent);
     }
     if (m_stopEvent != nullptr)
     {
@@ -372,29 +378,15 @@ void CUSBAsio::getErrorMessage(char * errorMessage)
 {
     info_print_(_T("getErrorMessage\n"));
 
-    size_t size = _tcslen(m_errorMessage) + 1;
-    size = min(size, ERROR_MESSAGE_LENGTH);
-
 #ifdef _UNICODE
     // TCHAR is wchar_t -> convert wide char to multibyte
-    WideCharToMultiByte(CP_ACP, 0, m_errorMessage, -1, errorMessage, ERROR_MESSAGE_LENGTH, NULL, NULL);
+    WideCharToMultiByte(CP_ACP, 0, m_errorMessage, -1, errorMessage, kASIOErrorMessageLength, NULL, NULL);
 #else
-    // The buffer size for errorMessage is determined by the host DAW.
-    //
-    // To detect this issue, debug builds of this driver intentionally rely on
-    // the runtime checks provided by strcpy_s(). Passing a size value that
-    // exceeds the actual buffer size supplied by the DAW can trigger a buffer
-    // overrun detection.
-    //
-    // If a buffer overrun is detected, a STATUS_STACK_BUFFER_OVERRUN exception
-    // is raised, causing the application to terminate.
-    //
-    // To minimize the risk of this issue, use the smaller value of
-    // ERROR_MESSAGE_LENGTH and the length of m_errorMessage when copying
-    // the string.
+    // The host gives no size. An ASIODriverInfo has room for kASIOErrorMessageLength characters, and debug builds fill all
+    // the room that they are told of.
     //
     // TCHAR is char -> direct copy
-    strcpy_s(errorMessage, ERROR_MESSAGE_LENGTH, m_errorMessage);
+    strncpy_s(errorMessage, kASIOErrorMessageLength, m_errorMessage, _TRUNCATE);
 #endif
 }
 
@@ -411,6 +403,16 @@ ASIOBool CUSBAsio::init(void * /* sysRef */)
     return ASIOTrue;
 }
 
+_Use_decl_annotations_
+void CUSBAsio::SetErrorMessage(UINT messageId)
+{
+    // The texts are in this DLL, not in the program that uses it.
+    if (LoadString(GetOwnModule(), messageId, m_errorMessage, ERROR_MESSAGE_LENGTH) == 0)
+    {
+        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, _T("USB ASIO driver error."));
+    }
+}
+
 ASIOError CUSBAsio::start()
 {
     info_print_(_T("start\n"));
@@ -424,7 +426,13 @@ ASIOError CUSBAsio::start()
         return ASE_NotPresent;
     }
 
-    if (m_callbacks)
+    if (m_isStarted)
+    {
+        // A second audio thread would call the host twice for each buffer.
+        return ASE_OK;
+    }
+
+    if (m_hasCallbacks)
     {
         m_samplePosition = 0;
         m_theSystemTime.lo = m_theSystemTime.hi = 0;
@@ -496,6 +504,11 @@ ASIOError CUSBAsio::getLatencies(ASIOInt32 * inputLatency, ASIOInt32 * outputLat
 {
     info_print_(_T("getLatencies\n"));
 
+    if (inputLatency == nullptr || outputLatency == nullptr)
+    {
+        return ASE_InvalidParameter;
+    }
+
     *inputLatency = 0;
     *outputLatency = 0;
 
@@ -503,10 +516,6 @@ ASIOError CUSBAsio::getLatencies(ASIOInt32 * inputLatency, ASIOInt32 * outputLat
     {
         // No error is returned even if the hardware is unusable. -> Error handling policy changed: ASE_NotPresent is returned.
         return ASE_NotPresent;
-    }
-    if (inputLatency == nullptr || outputLatency == nullptr)
-    {
-        return ASE_InvalidParameter;
     }
 
     if (!GetLatency())
@@ -526,6 +535,11 @@ ASIOError CUSBAsio::getBufferSize(ASIOInt32 * minSize, ASIOInt32 * maxSize, ASIO
 {
     info_print_(_T("getBufferSize\n"));
 
+    if (minSize == nullptr || maxSize == nullptr || preferredSize == nullptr || granularity == nullptr)
+    {
+        return ASE_InvalidParameter;
+    }
+
     *minSize = 0;
     *maxSize = 0;
     *preferredSize = 0;
@@ -536,10 +550,7 @@ ASIOError CUSBAsio::getBufferSize(ASIOInt32 * minSize, ASIOInt32 * maxSize, ASIO
         // No error is returned even if the hardware is unusable. -> Error handling policy changed: ASE_NotPresent is returned.
         return ASE_NotPresent;
     }
-    if (minSize == nullptr || maxSize == nullptr || preferredSize == nullptr || granularity == nullptr)
-    {
-        return ASE_InvalidParameter;
-    }
+    RefreshBlockFrames();
     *minSize = *maxSize = *preferredSize = m_blockFrames; // allow this size only
     *granularity = 0;
     // No error is returned even if the hardware is unusable.
@@ -557,6 +568,11 @@ ASIOError CUSBAsio::canSampleRate(ASIOSampleRate sampleRate)
         return ASE_NotPresent;
     }
     info_print_(_T("requested %lf Hz\n"), sampleRate);
+
+    if (!((sampleRate >= 1.) && (sampleRate <= c_FrameRateList[c_FrameRateListNumber - 1])))
+    {
+        return ASE_NoClock;
+    }
 
     {
         auto        lockDevice = m_deviceInfoCS.lock();
@@ -670,7 +686,7 @@ ASIOError CUSBAsio::setSampleRate(ASIOSampleRate sampleRate)
             {
                 return ASE_InvalidMode;
             }
-            this->m_sampleRate = sampleRate;
+            this->m_sampleRate = frameRate;
 
             if (!RequestClockInfoChange())
             {
@@ -833,6 +849,10 @@ ASIOError CUSBAsio::getChannelInfo(ASIOChannelInfo * info)
     }
     {
         auto lockDevice = m_deviceInfoCS.lock();
+        if (m_channelInfo == nullptr)
+        {
+            return ASE_NotPresent;
+        }
         if (info->channel < 0 || (info->isInput ? (ULONG)info->channel >= m_inAvailableChannels : (ULONG)info->channel >= m_outAvailableChannels))
         {
             return ASE_InvalidParameter;
@@ -904,10 +924,21 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
         info_print_(_T("createBuffers : device not ready.\n"));
         return ASE_NotPresent;
     }
-    if ((bufferInfos == nullptr) || (callbacks == nullptr) || (numChannels <= 0))
+    if ((bufferInfos == nullptr) || (callbacks == nullptr) || (numChannels <= 0) ||
+        ((callbacks->bufferSwitch == nullptr) && (callbacks->bufferSwitchTimeInfo == nullptr)))
     {
         return ASE_InvalidParameter;
     }
+    {
+        auto lockClient = m_clientInfoCS.lock();
+        if (m_isActive)
+        {
+            // The host would go on without buffers if this succeeded.
+            info_print_(_T("createBuffers : already initialized.\n"));
+            return ASE_InvalidMode;
+        }
+    }
+    RefreshBlockFrames();
 
     if (m_requestedSampleFormat == kASIOPCMFormat && (ULONG)m_sampleRate != m_audioProperty.SampleRate)
     {
@@ -922,7 +953,7 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
         {
             if (callDisposeBuffers)
             {
-                disposeBuffers();
+                ReleaseBuffers();
             }
             {
                 auto lockClient = m_clientInfoCS.lock();
@@ -944,13 +975,6 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
 
     {
         auto lockClient = m_clientInfoCS.lock();
-
-        if (m_isActive)
-        {
-            info_print_(_T("createBuffers : already initialized.\n"));
-            error = ASE_OK;
-            return error;
-        }
 
         m_isActive = true;
 
@@ -1022,17 +1046,11 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
             if (bufferSize != m_blockFrames)
             {
                 info_print_(_T("createBuffers : requested buffer size %u differs from preferred %u.\n"), bufferSize, m_blockFrames);
-#if false
-                m_blockFrames = bufferSize;
-                m_isRequireAsioReset = true;
-                SetEvent(m_asioResetEvent);
-#else
                 //
                 // Return an error if the specified ASIO buffer size differs from the kernel driver setting, to support applications that cannot handle kAsioResetRequest immediately after ASIOCreateBuffers().
                 //
                 error = ASE_InvalidMode;
                 return error;
-#endif
             }
 
             ULONG bytesPerSample = 0;
@@ -1080,12 +1098,13 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
                 return error;
             }
 
-            m_driverPlayBufferWithKsProperty = new (std::nothrow) UCHAR[playAllocSize];
-            m_driverPlayBuffer = (m_driverPlayBufferWithKsProperty != nullptr) ? &(m_driverPlayBufferWithKsProperty[sizeof(KSPROPERTY)]) : nullptr;
+            m_playBufferMemory = AllocateSampleBuffer(playAllocSize, sizeof(KSPROPERTY) + sizeof(UAC_ASIO_PLAY_BUFFER_HEADER));
+            m_recBufferMemory = AllocateSampleBuffer(recSize, sizeof(UAC_ASIO_REC_BUFFER_HEADER));
+            m_driverPlayBuffer = (m_playBufferMemory != nullptr) ? (m_playBufferMemory.get() + sizeof(KSPROPERTY)) : nullptr;
             {
                 auto lockRecBuffer = m_recBufferCS.lock();
                 callDisposeBuffers = true;
-                m_driverRecBuffer = new (std::nothrow) UCHAR[recSize];
+                m_driverRecBuffer = m_recBufferMemory.get();
                 if (m_driverPlayBuffer == nullptr || m_driverRecBuffer == nullptr)
                 {
                     info_print_(_T("createBuffers : insufficient resources.\n"));
@@ -1174,16 +1193,14 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
                 playHdr->DeviceReadyEvent = m_deviceReadyEvent;
 #endif
                 playHdr->Training = 0;
-                result = SetAsioBuffer(m_usbDeviceHandle, m_driverPlayBufferWithKsProperty, sizeof(KSPROPERTY) + playSize, (UCHAR *)m_driverRecBuffer, recSize);
+                result = SetAsioBuffer(m_usbDeviceHandle, m_playBufferMemory.get(), sizeof(KSPROPERTY) + playSize, (UCHAR *)m_driverRecBuffer, recSize);
 
                 if (!result)
                 {
                     DWORD lastError = GetLastError();
                     if (lastError == ERROR_REVISION_MISMATCH)
                     {
-                        TCHAR messageString[ERROR_MESSAGE_LENGTH] = {0};
-                        LoadString(GetModuleHandle(nullptr), IDS_ERRMSG_VERSION_MISMATCH, messageString, sizeof(messageString) / sizeof(messageString[0]));
-                        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, messageString);
+                        SetErrorMessage(IDS_ERRMSG_VERSION_MISMATCH);
                         info_print_(_T("createBuffers : driver version mismatch.\n"));
                     }
                     else
@@ -1195,8 +1212,9 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
                     return error;
                 }
 
-                this->m_callbacks = callbacks;
-                if (callbacks->asioMessage(kAsioSupportsTimeInfo, 0, 0, 0))
+                SetCallbacks(callbacks);
+                if ((callbacks->bufferSwitchTimeInfo != nullptr) &&
+                    ((callbacks->bufferSwitch == nullptr) || ((callbacks->asioMessage != nullptr) && callbacks->asioMessage(kAsioSupportsTimeInfo, 0, 0, 0))))
                 {
                     info_print_(_T("time info mode.\n"));
                     m_isTimeInfoMode = true;
@@ -1227,6 +1245,37 @@ ASIOError CUSBAsio::createBuffers(ASIOBufferInfo * bufferInfos, ASIOInt32 numCha
 ASIOError CUSBAsio::disposeBuffers()
 {
     info_print_(_T("disposeBuffers\n"));
+
+    const ASIOError error = ReleaseBuffers();
+    if (error == ASE_OK)
+    {
+        // The sample rate can have changed while there were buffers. The host may create new ones without opening the driver again.
+        RefreshDeviceParameter();
+    }
+    return error;
+}
+
+// Gives the callbacks to both threads, or takes them away together with the messages that are still waiting.
+_Use_decl_annotations_
+void CUSBAsio::SetCallbacks(const ASIOCallbacks * callbacks)
+{
+    m_callbacks = (callbacks != nullptr) ? *callbacks : ASIOCallbacks{};
+    m_hasCallbacks = (callbacks != nullptr);
+
+    if (m_messageState != nullptr)
+    {
+        auto lockMessage = m_messageState->Lock.lock();
+        m_messageState->Callbacks = m_callbacks;
+        m_messageState->IsResetRequired = false;
+        m_messageState->IsSampleRateChanged = false;
+        m_messageState->IsLatencyChanged = false;
+        m_messageState->IsOverloaded = false;
+        m_messageState->ReportedSampleRate = 0.;
+    }
+}
+
+ASIOError CUSBAsio::ReleaseBuffers()
+{
     BOOL result;
 
     if (m_usbDeviceHandle == INVALID_HANDLE_VALUE || m_inputLatency == 0 || m_outputLatency == 0)
@@ -1235,6 +1284,9 @@ ASIOError CUSBAsio::disposeBuffers()
         info_print_(_T("disposeBuffers : device not ready.\n"));
         return ASE_NotPresent;
     }
+
+    // Before the locks are taken, because a callback that is running may need them to finish.
+    stop();
 
     {
         auto lockClient = m_clientInfoCS.lock();
@@ -1248,24 +1300,16 @@ ASIOError CUSBAsio::disposeBuffers()
         {
             auto lockDevice = m_deviceInfoCS.lock();
 
-            m_callbacks = nullptr;
-            stop();
+            SetCallbacks(nullptr);
             result = UnsetAsioBuffer(m_usbDeviceHandle);
             m_activeInputs = 0;
             m_activeOutputs = 0;
-            if (m_driverPlayBufferWithKsProperty != nullptr)
-            {
-                delete[] m_driverPlayBufferWithKsProperty;
-                m_driverPlayBufferWithKsProperty = nullptr;
-                m_driverPlayBuffer = nullptr;
-            }
+            m_driverPlayBuffer = nullptr;
+            m_playBufferMemory.reset();
             {
                 auto lockRecBuffer = m_recBufferCS.lock();
-                if (m_driverRecBuffer != nullptr)
-                {
-                    delete[] m_driverRecBuffer;
-                    m_driverRecBuffer = nullptr;
-                }
+                m_driverRecBuffer = nullptr;
+                m_recBufferMemory.reset();
             }
             if (m_deviceReadyEvent != nullptr)
             {
@@ -1291,14 +1335,7 @@ ASIOError CUSBAsio::controlPanel()
 {
     info_print_(_T("controlPanel\n"));
 
-    BOOL result = ExecuteControlPanel();
-    if (!result)
-    {
-        // If the Cancel button is pressed.
-        return ASE_OK;
-    }
-
-    return ASE_OK;
+    return ExecuteControlPanel() ? ASE_OK : ASE_NotPresent;
 }
 
 _Use_decl_annotations_
@@ -1423,29 +1460,34 @@ ASIOError CUSBAsio::future(ASIOInt32 selector, void * option) // !!! check prope
 //--------------------------------------------------------------------------------------------------------
 // private methods
 //--------------------------------------------------------------------------------------------------------
-void CUSBAsio::BufferSwitch()
-{
-    if (m_isStarted && m_callbacks)
-    {
-        getNanoSeconds(&m_theSystemTime); // latch system time
-        m_samplePosition += m_blockFrames;
-        if (m_isTimeInfoMode)
-        {
-            BufferSwitchX();
-        }
-        else
-        {
-            m_callbacks->bufferSwitch(m_toggle, ASIOTrue);
-        }
-        m_toggle = m_toggle ? 0 : 1;
-    }
-}
 
-void CUSBAsio::BufferSwitchX()
+// Calls the host for the next buffer. Returns false if the host closed the driver meanwhile: this object may be gone then.
+_Use_decl_annotations_
+bool CUSBAsio::BufferSwitch(WorkerState & state)
 {
-    getSamplePosition(&m_asioTime.timeInfo.samplePosition, &m_asioTime.timeInfo.systemTime);
-    m_callbacks->bufferSwitchTimeInfo(&m_asioTime, m_toggle, ASIOTrue);
-    m_asioTime.timeInfo.flags &= ~(kSampleRateChanged | kClockSourceChanged);
+    if (!m_isStarted || !m_hasCallbacks)
+    {
+        return true;
+    }
+
+    getNanoSeconds(&m_theSystemTime); // latch system time
+    m_samplePosition += m_blockFrames;
+
+    const long index = m_toggle;
+    m_toggle = m_toggle ? 0 : 1;
+
+    if (m_isTimeInfoMode)
+    {
+        getSamplePosition(&m_asioTime.timeInfo.samplePosition, &m_asioTime.timeInfo.systemTime);
+        state.Time = m_asioTime;
+        m_asioTime.timeInfo.flags &= ~(kSampleRateChanged | kClockSourceChanged);
+        m_callbacks.bufferSwitchTimeInfo(&state.Time, index, ASIOTrue);
+    }
+    else
+    {
+        m_callbacks.bufferSwitch(index, ASIOTrue);
+    }
+    return !state.IsAbandoned;
 }
 
 ULONG CUSBAsio::GetSupportedSampleFormats()
@@ -1545,13 +1587,15 @@ bool CUSBAsio::GetLatency()
     BOOL       result = FALSE;
     KSPROPERTY privateProperty{};
     ULONG      bytesReturned = 0;
+    long       inputLatency = 0; // The members stay as they are if this fails half way.
+    long       outputLatency = 0;
 
     privateProperty.Set = KSPROPSETID_LowLatencyAudio;
     privateProperty.Flags = KSPROPERTY_TYPE_GET;
 
     privateProperty.Id = toInt(KsPropertyUACLowLatencyAudio::GetInputLatency);
 
-    result = DeviceIoControl(m_usbDeviceHandle, IOCTL_KS_PROPERTY, &privateProperty, sizeof(KSPROPERTY), &m_inputLatency, sizeof(m_inputLatency), &bytesReturned, nullptr);
+    result = DeviceIoControl(m_usbDeviceHandle, IOCTL_KS_PROPERTY, &privateProperty, sizeof(KSPROPERTY), &inputLatency, sizeof(inputLatency), &bytesReturned, nullptr);
 
     if (result == FALSE)
     {
@@ -1560,7 +1604,7 @@ bool CUSBAsio::GetLatency()
 
     privateProperty.Id = toInt(KsPropertyUACLowLatencyAudio::GetOutputLatency);
 
-    result = DeviceIoControl(m_usbDeviceHandle, IOCTL_KS_PROPERTY, &privateProperty, sizeof(KSPROPERTY), &m_outputLatency, sizeof(m_outputLatency), &bytesReturned, nullptr);
+    result = DeviceIoControl(m_usbDeviceHandle, IOCTL_KS_PROPERTY, &privateProperty, sizeof(KSPROPERTY), &outputLatency, sizeof(outputLatency), &bytesReturned, nullptr);
 
     if (result == FALSE)
     {
@@ -1570,13 +1614,13 @@ bool CUSBAsio::GetLatency()
     //
     // m_blockFrames is already adjusted using sample rate-dependent coefficients.
     //
-    m_inputLatency += m_blockFrames;
-    m_outputLatency += m_blockFrames;
+    inputLatency += m_blockFrames;
+    outputLatency += m_blockFrames;
 
     // Only the sum could be measured, so each direction gets half. A host uses the sum to line up a recording with what it played.
     const long deviceDelay = GetDeviceDelay(m_audioProperty.VendorId, m_audioProperty.ProductId, (ULONG)m_sampleRate);
-    m_inputLatency += deviceDelay / 2;
-    m_outputLatency += deviceDelay - (deviceDelay / 2);
+    m_inputLatency = inputLatency + deviceDelay / 2;
+    m_outputLatency = outputLatency + deviceDelay - (deviceDelay / 2);
 
     info_print_(_T("latency is in:%d, out:%d samples.\n"), m_inputLatency, m_outputLatency);
 
@@ -1585,32 +1629,25 @@ bool CUSBAsio::GetLatency()
 
 bool CUSBAsio::ExecuteControlPanel()
 {
-    TCHAR path[MAX_PATH] = {0};
-    TCHAR drive[_MAX_DRIVE] = {0};
-    TCHAR dir[_MAX_DIR] = {0};
+    // The program is next to this DLL. Its folder may have characters that the ANSI functions can't handle.
+    WCHAR       path[MAX_PATH] = {0};
+    const DWORD length = GetModuleFileNameW(GetOwnModule(), path, MAX_PATH);
+    WCHAR *     fileName = ((length != 0) && (length < MAX_PATH)) ? wcsrchr(path, L'\\') : nullptr;
 
-    GetModuleFileNameEx(GetCurrentProcess(), GetModuleHandle(ASIODRV_NAME), path, MAX_PATH);
-    _tsplitpath_s(path, drive, _MAX_DRIVE, dir, _MAX_DIR, nullptr, 0, nullptr, 0);
-    _stprintf_s(path, MAX_PATH, TEXT("%s%s%s"), drive, dir, CONTROLPANELPROGRAMNAME);
+    if ((fileName == nullptr) || (wcscpy_s(fileName + 1, MAX_PATH - (fileName + 1 - path), CONTROLPANELPROGRAMNAME) != 0))
+    {
+        SetErrorMessage(IDS_ERRMSG_CONTROL_PANEL);
+        return false;
+    }
 
-    STARTUPINFO startupInfo;
-    ZeroMemory(&startupInfo, sizeof(STARTUPINFO));
-    startupInfo.cb = sizeof(STARTUPINFO);
-
+    STARTUPINFOW        startupInfo{sizeof(startupInfo)};
     PROCESS_INFORMATION processInfo{};
 
-    CreateProcess(
-        path,
-        nullptr,
-        nullptr,
-        nullptr,
-        FALSE,
-        NORMAL_PRIORITY_CLASS,
-        nullptr,
-        nullptr,
-        &startupInfo,
-        &processInfo
-    );
+    if (!CreateProcessW(path, nullptr, nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS, nullptr, nullptr, &startupInfo, &processInfo))
+    {
+        SetErrorMessage(IDS_ERRMSG_CONTROL_PANEL);
+        return false;
+    }
 
     CloseHandle(processInfo.hThread);
     CloseHandle(processInfo.hProcess);
@@ -1666,6 +1703,7 @@ bool CUSBAsio::GetDesiredPath()
         return false;
     }
 
+    asioDevice[MAX_PATH - 1] = L'\0';
     int result = WideCharToMultiByte(CP_ACP, 0, asioDevice, -1, m_desiredPath, MAX_PATH, NULL, NULL);
 
     info_print_(_T("WideCharToMultiByte result = %d\n"), result);
@@ -1682,9 +1720,47 @@ bool CUSBAsio::GetDesiredPath()
     return isSuccess;
 }
 
+// The buffer keeps about the same length in time at every sample rate.
+_Use_decl_annotations_
+ULONG CUSBAsio::GetBufferCoefficient(ULONG sampleRate)
+{
+    return (sampleRate > 400000) ? 16 : (sampleRate > 200000) ? 8 : (sampleRate > 100000) ? 4 : (sampleRate > 50000) ? 2 : 1;
+}
+
+// Takes over a buffer size that was changed in the settings while the host had no buffers. The driver can only tell the host
+// about a change while it has them.
+void CUSBAsio::RefreshBlockFrames()
+{
+    auto lockClient = m_clientInfoCS.lock();
+    auto lockDevice = m_deviceInfoCS.lock();
+
+    long periodFrames = 0;
+    if (m_isActive || !GetPeriodFrames(m_usbDeviceHandle, &periodFrames) || (periodFrames <= 0) || (periodFrames == m_periodFrames))
+    {
+        return;
+    }
+    m_periodFrames = periodFrames;
+    m_blockFrames = periodFrames * GetBufferCoefficient(m_audioProperty.SampleRate);
+    GetLatency();
+}
+
+// Takes over a sample rate or format that changed while the host had buffers.
+void CUSBAsio::RefreshDeviceParameter()
+{
+    auto lockClient = m_clientInfoCS.lock();
+    auto lockDevice = m_deviceInfoCS.lock();
+
+    UAC_AUDIO_PROPERTY audioProperty{};
+    if (!m_isActive && GetAudioProperty(m_usbDeviceHandle, &audioProperty) && audioProperty.IsAccessible &&
+        ((audioProperty.SampleRate != m_audioProperty.SampleRate) || (audioProperty.SampleRate != (ULONG)m_sampleRate) ||
+         (audioProperty.CurrentSampleFormat != m_audioProperty.CurrentSampleFormat) || (audioProperty.SampleType != m_audioProperty.SampleType)))
+    {
+        ObtainDeviceParameter();
+    }
+}
+
 bool CUSBAsio::ObtainDeviceParameter()
 {
-    int  bufferCoefficient = 1;
     bool isLatencyObtained = true;
     BOOL result = TRUE;
 
@@ -1701,31 +1777,11 @@ bool CUSBAsio::ObtainDeviceParameter()
         m_inputLatency = 0;
         m_outputLatency = 0;
 
-        if (m_audioProperty.SampleRate > 50000 && m_audioProperty.SampleRate < 99999)
-        {
-            bufferCoefficient = 2;
-        }
-        if (m_audioProperty.SampleRate > 100000 && m_audioProperty.SampleRate < 199999)
-        {
-            bufferCoefficient = 4;
-        }
-        if (m_audioProperty.SampleRate > 200000 && m_audioProperty.SampleRate < 399999)
-        {
-            bufferCoefficient = 8;
-        }
-        if (m_audioProperty.SampleRate > 400000)
-        {
-            bufferCoefficient = 16;
-        }
-        m_blockFrames /= bufferCoefficient;
-
         result = GetAudioProperty(m_usbDeviceHandle, &m_audioProperty);
         if (!result || !m_audioProperty.IsAccessible)
         {
             info_print_(_T("failed to obtain device property\n"));
-            TCHAR messageString[ERROR_MESSAGE_LENGTH] = {0};
-            LoadString(GetModuleHandle(nullptr), IDS_ERRMSG_CONSTRUCT, messageString, sizeof(messageString) / sizeof(messageString[0]));
-            _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, messageString);
+            SetErrorMessage(IDS_ERRMSG_CONSTRUCT);
             ReleaseAsioOwnership(m_usbDeviceHandle);
             CloseHandle(m_usbDeviceHandle);
             m_usbDeviceHandle = INVALID_HANDLE_VALUE;
@@ -1733,9 +1789,7 @@ bool CUSBAsio::ObtainDeviceParameter()
         }
         if ((m_audioProperty.InputAsioChannels < 1) && (m_audioProperty.OutputAsioChannels < 1))
         {
-            TCHAR messageString[ERROR_MESSAGE_LENGTH] = {0};
-            LoadString(GetModuleHandle(nullptr), IDS_ERRMSG_CONSTRUCT, messageString, sizeof(messageString) / sizeof(messageString[0]));
-            _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, messageString);
+            SetErrorMessage(IDS_ERRMSG_CONSTRUCT);
             ReleaseAsioOwnership(m_usbDeviceHandle);
             CloseHandle(m_usbDeviceHandle);
             m_usbDeviceHandle = INVALID_HANDLE_VALUE;
@@ -1749,33 +1803,18 @@ bool CUSBAsio::ObtainDeviceParameter()
         }
         else
         {
-            TCHAR messageString[ERROR_MESSAGE_LENGTH] = {0};
-            LoadString(GetModuleHandle(nullptr), IDS_ERRMSG_CONSTRUCT, messageString, sizeof(messageString) / sizeof(messageString[0]));
-            _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, messageString);
+            SetErrorMessage(IDS_ERRMSG_CONSTRUCT);
             ReleaseAsioOwnership(m_usbDeviceHandle);
             CloseHandle(m_usbDeviceHandle);
             m_usbDeviceHandle = INVALID_HANDLE_VALUE;
             return false;
         }
 
-        bufferCoefficient = 1;
-        if (m_audioProperty.SampleRate > 50000 && m_audioProperty.SampleRate < 99999)
+        if (!GetPeriodFrames(m_usbDeviceHandle, &m_periodFrames) || (m_periodFrames <= 0))
         {
-            bufferCoefficient = 2;
+            m_periodFrames = UAC_DEFAULT_ASIO_BUFFER_SIZE;
         }
-        if (m_audioProperty.SampleRate > 100000 && m_audioProperty.SampleRate < 199999)
-        {
-            bufferCoefficient = 4;
-        }
-        if (m_audioProperty.SampleRate > 200000 && m_audioProperty.SampleRate < 399999)
-        {
-            bufferCoefficient = 8;
-        }
-        if (m_audioProperty.SampleRate > 400000)
-        {
-            bufferCoefficient = 16;
-        }
-        m_blockFrames *= bufferCoefficient;
+        m_blockFrames = m_periodFrames * GetBufferCoefficient(m_audioProperty.SampleRate);
 
         m_inAvailableChannels = m_audioProperty.InputAsioChannels;
         m_outAvailableChannels = m_audioProperty.OutputAsioChannels;
@@ -1798,9 +1837,7 @@ bool CUSBAsio::ObtainDeviceParameter()
         CloseHandle(m_usbDeviceHandle);
         m_usbDeviceHandle = INVALID_HANDLE_VALUE;
         // >>comment-004<<
-        TCHAR messageString[ERROR_MESSAGE_LENGTH] = {0};
-        LoadString(GetModuleHandle(nullptr), IDS_ERRMSG_LATENCY, messageString, sizeof(messageString) / sizeof(messageString[0]));
-        _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, messageString);
+        SetErrorMessage(IDS_ERRMSG_CONSTRUCT);
         return false;
     }
     if (m_inAvailableChannels > NUMOFINPUTS)
@@ -1826,15 +1863,15 @@ bool CUSBAsio::RequestClockInfoChange()
         volatile UAC_ASIO_REC_BUFFER_HEADER * recHdr = (volatile UAC_ASIO_REC_BUFFER_HEADER *)m_driverRecBuffer;
         if (recHdr != nullptr && (recHdr->DeviceStatus & toInt(DeviceStatuses::SampleRateChanged)) != 0 && recHdr->CurrentSampleRate != 0)
         {
-            m_requireSampleRateChange = true;
-            m_nextSampleRate = (ASIOSampleRate)(recHdr->CurrentSampleRate);
-            SetEvent(m_asioResetEvent);
+            m_messageState->NextSampleRate = (ASIOSampleRate)(recHdr->CurrentSampleRate);
+            m_messageState->IsSampleRateChanged = true;
+            m_messageState->Request.SetEvent();
             InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::SampleRateChanged));
         }
         if (recHdr != nullptr && (recHdr->DeviceStatus & toInt(DeviceStatuses::ResetRequired)) != 0)
         {
-            m_isRequireAsioReset = true;
-            SetEvent(m_asioResetEvent);
+            m_messageState->IsResetRequired = true;
+            m_messageState->Request.SetEvent();
             InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::ResetRequired));
         }
     }
@@ -1851,86 +1888,44 @@ bool CUSBAsio::RequestClockInfoChange()
     return true;
 }
 
+// Passes messages to the host. They can't come from the audio thread, because the host may stop the audio right there.
 _Use_decl_annotations_
-unsigned int __stdcall CUSBAsio::AsioResetThread(void * param)
+unsigned int __stdcall CUSBAsio::MessageThread(void * param)
 {
-    CUSBAsio *     self = (CUSBAsio *)param;
-    bool           done = false;
-    DWORD          status = 0;
-    ASIOSampleRate oldSampleRate = 0;
-    ULONG          resetQueue = 0;
-    ULONG          resetExecuted = 0;
+    const std::unique_ptr<std::shared_ptr<MessageState>> parameter(static_cast<std::shared_ptr<MessageState> *>(param));
+    MessageState &                                       state = **parameter;
+    ASIOCallbacks                                        callbacks{};
 
     InterlockedIncrement(&g_AsioResetThread);
 
-    info_print_(_T("entering ASIO reset thread instance %d.\n"), InterlockedCompareExchange(&g_AsioResetThread, 0, 0));
+    // The host can close the driver in each message, so this has to be checked before each.
+    const auto getCallbacks = [&]() {
+        auto lockMessage = state.Lock.lock();
+        callbacks = state.Callbacks;
+        return state.Self != nullptr;
+    };
 
-    HANDLE handlesForWait[] = {self->m_terminateAsioResetEvent, self->m_asioResetEvent};
-
-    do
+    while ((WaitForSingleObject(state.Request.get(), INFINITE) == WAIT_OBJECT_0) && getCallbacks())
     {
-        if (resetQueue > 0)
+        if (state.IsSampleRateChanged.exchange(false))
         {
-            auto lockClient = self->m_clientInfoCS.lock();
-            if (self->m_callbacks != nullptr && self->m_callbacks->asioMessage != nullptr)
+            const ASIOSampleRate sampleRate = state.NextSampleRate;
+            if ((callbacks.sampleRateDidChange != nullptr) && (state.ReportedSampleRate.exchange(sampleRate) != sampleRate))
             {
-                info_print_(_T("AsioResetThread: ASIO reset callback try %u, thread ID %u.\n"), resetExecuted, GetCurrentThreadId());
-                self->m_callbacks->asioMessage(kAsioResetRequest, 0, nullptr, nullptr);
-                --resetQueue;
-                ++resetExecuted;
+                info_print_(_T("MessageThread: sample rate change callback, new %lf.\n"), sampleRate);
+                callbacks.sampleRateDidChange(sampleRate);
             }
         }
-        status = WaitForMultipleObjects(sizeof(handlesForWait) / sizeof(handlesForWait[0]), handlesForWait, FALSE, ASIO_RESET_TIMEOUT);
-        switch (status)
+        for (const auto & [isRequired, selector] : {std::pair{&state.IsOverloaded, kAsioOverload}, std::pair{&state.IsLatencyChanged, kAsioLatenciesChanged}, std::pair{&state.IsResetRequired, kAsioResetRequest}})
         {
-        case WAIT_OBJECT_0:
-            done = true;
-            break;
-        case WAIT_OBJECT_0 + 1:
-            if (self->m_requireSampleRateChange)
+            if (getCallbacks() && isRequired->exchange(false) && (callbacks.asioMessage != nullptr))
             {
-                self->m_requireSampleRateChange = false;
-                auto lockClient = self->m_clientInfoCS.lock();
-                if (self->m_callbacks != nullptr && self->m_callbacks->sampleRateDidChange != nullptr && oldSampleRate != self->m_nextSampleRate)
-                {
-                    info_print_(_T("AsioResetThread: sample rate change callback, new %lf.\n"), self->m_nextSampleRate);
-                    self->m_callbacks->sampleRateDidChange(self->m_nextSampleRate);
-                    oldSampleRate = self->m_nextSampleRate;
-                }
+                info_print_(_T("MessageThread: message %d.\n"), selector);
+                callbacks.asioMessage(selector, 0, nullptr, nullptr);
             }
-            if (InterlockedExchange(&self->m_isRequireReportDropout, FALSE) && self->m_isSupportDropoutDetection)
-            {
-                auto lockClient = self->m_clientInfoCS.lock();
-                if (self->m_callbacks != nullptr && self->m_callbacks->asioMessage != nullptr)
-                {
-                    info_print_(_T("AsioResetThread: dropout detect callback.\n"));
-                    self->m_callbacks->asioMessage(kAsioOverload, 0, nullptr, nullptr);
-                }
-            }
-            if (self->m_isRequireLatencyChange)
-            {
-                self->m_isRequireLatencyChange = false;
-                if (self->m_callbacks != nullptr && self->m_callbacks->asioMessage != nullptr)
-                {
-                    info_print_(_T("AsioResetThread: latency change callback.\n"));
-                    self->m_callbacks->asioMessage(kAsioLatenciesChanged, 0, nullptr, nullptr);
-                }
-            }
-            if (self->m_isRequireAsioReset)
-            {
-                self->m_isRequireAsioReset = false;
-                ++resetQueue;
-            }
-            break;
-        case WAIT_TIMEOUT:
-            break;
-        default:
-            done = true;
-            break;
         }
-    } while (!done);
+    }
 
-    info_print_(_T("exiting ASIO reset thread %d.\n"), InterlockedCompareExchange(&g_AsioResetThread, 0, 0));
     InterlockedDecrement(&g_AsioResetThread);
 
     return 0;
@@ -1944,10 +1939,16 @@ bool CUSBAsio::ThreadStart()
     {
         ResetEvent(m_notificationEvent);
     }
-    auto beginThreadResult = _beginthreadex(nullptr, 0, WorkerThread, this, 0, nullptr);
-    m_workerThread = (HANDLE)beginThreadResult;
+    unsigned int threadId = 0;
+    auto         threadState = std::make_unique<std::shared_ptr<WorkerState>>(std::make_shared<WorkerState>());
+    m_workerState = *threadState;
+    m_workerState->Self = this;
+    m_workerState->PlayBuffer = m_playBufferMemory;
+    m_workerState->RecBuffer = m_recBufferMemory;
+    m_workerThread = (HANDLE)_beginthreadex(nullptr, 0, WorkerThread, threadState.get(), CREATE_SUSPENDED, &threadId);
     if (m_workerThread == nullptr)
     {
+        m_workerState.reset();
         _tcscpy_s(m_errorMessage, ERROR_MESSAGE_LENGTH, _T("Could not create the ASIO audio thread."));
         return false;
     }
@@ -1956,39 +1957,29 @@ bool CUSBAsio::ThreadStart()
         SetThreadPriority(m_workerThread, THREAD_PRIORITY_TIME_CRITICAL);
         info_print_(_T("call SetThreadPriority %d.\n"), THREAD_PRIORITY_TIME_CRITICAL);
     }
+    threadState.release(); // The thread deletes it.
+    m_workerThreadId = threadId;
+    ResumeThread(m_workerThread);
     return true;
 }
 
 void CUSBAsio::ThreadStop()
 {
-    DWORD status;
     SetEvent(m_stopEvent);
     if (m_workerThread != nullptr)
     {
-        DWORD timeout = (DWORD)(NOTIFICATION_TIMEOUT) * 2;
-        status = WaitForSingleObject(m_workerThread, timeout);
-        if (status == WAIT_OBJECT_0)
+        // A host can stop in its own callback. The thread can't wait for itself, and ends when the callback returns. The same
+        // goes for a callback that doesn't return in time. Without this, the thread would go on with memory that is freed next.
+        if ((GetCurrentThreadId() == m_workerThreadId) || (WaitForSingleObject(m_workerThread, NOTIFICATION_TIMEOUT * 2) != WAIT_OBJECT_0))
         {
-            CloseHandle(m_workerThread);
+            error_print_(_T("the audio thread is still in a callback.\n"));
+            m_workerState->IsAbandoned = true;
         }
-        else if (status == WAIT_TIMEOUT)
-        {
-            error_print_("wait timouut. force terminating worker thread.");
-            // Understanding that there is an issue, preventing proper cleanup, call TerminateThread.
-            // TerminateThread(m_workerThread, 0);
-
-            // Implemented without using TerminateThread.
-            // If the thread does not exit within the timeout, it will be forcibly terminated by the OS when the application exits.
-
-            CloseHandle(m_workerThread);
-            InterlockedDecrement(&g_WorkerThread);
-        }
-        else
-        {
-            error_print_(_T("wait timeout.\n"));
-        }
+        CloseHandle(m_workerThread);
     }
     m_workerThread = nullptr;
+    m_workerThreadId = 0;
+    m_workerState.reset();
 }
 
 // One buffer period in whole milliseconds, never less than 1 ms.
@@ -2005,7 +1996,10 @@ DWORD CUSBAsio::GetBlockPeriodMs() const
 _Use_decl_annotations_
 unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
 {
-    CUSBAsio *                            self = (CUSBAsio *)param;
+    const std::unique_ptr<std::shared_ptr<WorkerState>> parameter(static_cast<std::shared_ptr<WorkerState> *>(param));
+    WorkerState &                                       state = **parameter;
+
+    CUSBAsio *                            self = state.Self;
     volatile UAC_ASIO_REC_BUFFER_HEADER * recHdr = (volatile UAC_ASIO_REC_BUFFER_HEADER *)self->m_driverRecBuffer;
     ULONG                                 wakeup = 0;
     DWORD                                 status = 0;
@@ -2058,21 +2052,32 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
         }
     }
 
-    self->BufferSwitch();
+    // Counts the thread out on every way that it can end.
+    auto countScope = wil::scope_exit([]() { InterlockedDecrement(&g_WorkerThread); });
+
+    if (!self->BufferSwitch(state))
+    {
+        return 0;
+    }
 
     Sleep(self->GetBlockPeriodMs());
 
-    self->BufferSwitch();
+    if (!self->BufferSwitch(state))
+    {
+        return 0;
+    }
 
     StartAsioStream(self->m_usbDeviceHandle);
 
     DWORD timeout = NOTIFICATION_TIMEOUT;
+    bool  isOddWithoutDevice = false;
+    bool  isRateMismatchReported = false;
 
     recHdr->CallbackRemain = 0;
 
     do
     {
-        bool setAsioResetEvent = false;
+        bool hasMessage = false;
         status = WaitForMultipleObjects(sizeof(handlesForWait) / sizeof(handlesForWait[0]), handlesForWait, FALSE, timeout);
         switch (status)
         {
@@ -2080,6 +2085,16 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
             done = true;
             break;
         case WAIT_OBJECT_0 + 1:
+            if (timeout != NOTIFICATION_TIMEOUT)
+            {
+                // The device is back. The callbacks without it must not leave the host in the other half of the buffer.
+                timeout = NOTIFICATION_TIMEOUT;
+                if (isOddWithoutDevice)
+                {
+                    self->m_toggle = self->m_toggle ? 0 : 1;
+                    isOddWithoutDevice = false;
+                }
+            }
             memcpy(&curHdr, (void *)recHdr, sizeof(curHdr)); // Explicit copy
             if ((curHdr.DeviceStatus & toInt(DeviceStatuses::ClockSourceChanged)) != 0)
             {
@@ -2092,9 +2107,9 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
             {
                 info_print_(_T("sample rate change detected, old %u, new %u.\n"), self->m_audioProperty.SampleRate, curHdr.CurrentSampleRate);
                 self->m_asioTime.timeInfo.flags |= kSampleRateChanged;
-                self->m_requireSampleRateChange = true;
-                self->m_nextSampleRate = (ASIOSampleRate)curHdr.CurrentSampleRate;
-                setAsioResetEvent = true;
+                self->m_messageState->NextSampleRate = (ASIOSampleRate)curHdr.CurrentSampleRate;
+                self->m_messageState->IsSampleRateChanged = true;
+                hasMessage = true;
                 InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::SampleRateChanged));
             }
             if ((curHdr.DeviceStatus & toInt(DeviceStatuses::OverloadDetected)) != 0)
@@ -2105,16 +2120,18 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
             if ((curHdr.DeviceStatus & toInt(DeviceStatuses::LatencyChanged)) != 0)
             {
                 info_print_(_T("latency change detected.\n"));
-                self->m_isRequireLatencyChange = true;
-                setAsioResetEvent = true;
+                self->m_messageState->IsLatencyChanged = true;
+                hasMessage = true;
                 InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::LatencyChanged));
             }
             if ((curHdr.DeviceStatus & toInt(DeviceStatuses::ResetRequired)) != 0 ||
-                (curHdr.CurrentSampleRate != (ULONG)self->m_sampleRate))
+                ((curHdr.CurrentSampleRate != (ULONG)self->m_sampleRate) && !isRateMismatchReported))
             {
+                // A different sample rate stays until the host has reset, so it is only told once.
+                isRateMismatchReported = (curHdr.CurrentSampleRate != (ULONG)self->m_sampleRate);
                 info_print_(_T("reset request detected.\n"));
-                self->m_isRequireAsioReset = true;
-                setAsioResetEvent = true;
+                self->m_messageState->IsResetRequired = true;
+                hasMessage = true;
                 // To prevent "Ableton Live" from hanging, callbacks will be processed even after a reset request.
                 InterlockedAnd((volatile LONG *)&recHdr->DeviceStatus, ~(LONG)toInt(DeviceStatuses::ResetRequired));
             }
@@ -2130,8 +2147,8 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
                 if (self->m_isSupportDropoutDetection &&
                     (skipped || (curHdr.DeviceStatus & toInt(DeviceStatuses::OverloadDetected))))
                 {
-                    InterlockedExchange(&self->m_isRequireReportDropout, TRUE);
-                    setAsioResetEvent = true;
+                    self->m_messageState->IsOverloaded = true;
+                    hasMessage = true;
                 }
                 if (iteration > 3)
                 {
@@ -2176,7 +2193,10 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
                                                        (DWORD)((recHdr->NotifySystemTime - self->m_initialKernelTime) / 1000);
                     }
                     InterlockedIncrement(&recHdr->AsioProcessStart);
-                    self->BufferSwitch();
+                    if (!self->BufferSwitch(state))
+                    {
+                        return 0;
+                    }
                     InterlockedIncrement(&recHdr->AsioProcessComplete);
                     {
                         auto lockRecBuffer = self->m_recBufferCS.lock();
@@ -2217,16 +2237,20 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
             {
                 error_print_(_T("wait timeout. requesting reset.\n"));
                 error_print_(_T("cur  hdr PC%7u PB%7u RC%7u RB%7u\n"), recHdr->PlayCurrentPosition, recHdr->PlayBufferPosition, recHdr->RecCurrentPosition, recHdr->RecBufferPosition);
-                self->m_isRequireAsioReset = true;
-                setAsioResetEvent = true;
+                self->m_messageState->IsResetRequired = true;
+                hasMessage = true;
                 timeout = self->GetBlockPeriodMs();
             }
-            self->BufferSwitch();
+            if (!self->BufferSwitch(state))
+            {
+                return 0;
+            }
+            isOddWithoutDevice = !isOddWithoutDevice;
             break;
         }
-        if (setAsioResetEvent)
+        if (hasMessage)
         {
-            SetEvent(self->m_asioResetEvent);
+            self->m_messageState->Request.SetEvent();
         }
     } while (!done);
     info_print_(_T("exiting worker thread...\n"));
@@ -2265,6 +2289,5 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
         delete[] stats;
     }
 #endif
-    InterlockedDecrement(&g_WorkerThread);
     return 0;
 }

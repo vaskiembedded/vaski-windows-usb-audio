@@ -38,7 +38,9 @@ Environment:
 #include "iasiodrv.h"
 #include "UAC_User.h"
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <type_traits>
 
 // The IASIO overrides below use the ASIOInt32 type from ASIO SDK 2.3.5.
@@ -49,7 +51,9 @@ Environment:
 #endif
 static_assert(std::is_same_v<ASIOInt32, std::int32_t>, "The USB ASIO driver requires Steinberg ASIO SDK 2.3.5 or later.");
 
+#ifdef _DEBUG
 #define ASIO_THREAD_STATISTICS
+#endif
 
 #define ERROR_MESSAGE_LENGTH      128
 #define DRIVER_NAME_LENGTH        (32 - 1)
@@ -58,7 +62,6 @@ static_assert(std::is_same_v<ASIOInt32, std::int32_t>, "The USB ASIO driver requ
 #define SUPPORTED_INPUT_CHANNELS  2
 #define SUPPORTED_OUTPUT_CHANNELS 2
 #define NOTIFICATION_TIMEOUT      3000
-#define ASIO_RESET_TIMEOUT        1000
 
 enum
 {
@@ -158,19 +161,51 @@ class CUSBAsio : public IASIO, public CUnknown
     );
     ASIOError outputReady();
 
-    void BufferSwitch();
-
   private:
+    // What the audio thread shares with the object. The thread keeps it alive, because the host can close the driver while
+    // its callback runs: from the callback itself, or when the callback doesn't return in time.
+    struct WorkerState
+    {
+        CUSBAsio *             Self{nullptr};
+        std::atomic<bool>      IsAbandoned{false}; // Set while a callback runs. The thread then leaves without using Self.
+        ASIOTime               Time{};             // Given to the host
+        std::shared_ptr<UCHAR> PlayBuffer;         // The host's callback can still write to them
+        std::shared_ptr<UCHAR> RecBuffer;
+    };
+
+    // What the thread that passes messages to the host shares with the object. The host can close the driver from inside such
+    // a message, or wait there for another thread that does, so no lock is held then and nothing waits for the thread.
+    struct MessageState
+    {
+        wil::critical_section       Lock; // Guards Self and Callbacks
+        CUSBAsio *                  Self{nullptr};
+        ASIOCallbacks               Callbacks{};
+        wil::unique_event_nothrow   Request;
+        std::atomic<bool>           IsResetRequired{false};
+        std::atomic<bool>           IsSampleRateChanged{false};
+        std::atomic<bool>           IsLatencyChanged{false};
+        std::atomic<bool>           IsOverloaded{false};
+        std::atomic<ASIOSampleRate> NextSampleRate{0.};
+        std::atomic<ASIOSampleRate> ReportedSampleRate{0.};
+    };
+
+    bool         BufferSwitch(_Inout_ WorkerState & state);
+    void         SetCallbacks(_In_opt_ const ASIOCallbacks * callbacks);
+    ASIOError    ReleaseBuffers();
+    void         RefreshDeviceParameter();
+    void         RefreshBlockFrames();
+    void         SetErrorMessage(_In_ UINT messageId);
+    static ULONG GetBufferCoefficient(_In_ ULONG sampleRate);
     bool         InputOpen();
     bool         ThreadStart();
     void         ThreadStop();
     DWORD        GetBlockPeriodMs() const;
-    void         BufferSwitchX();
     static ULONG GetSupportedSampleFormats();
 
     double                        m_samplePosition{0};
     double                        m_sampleRate{UAC_DEFAULT_SAMPLE_RATE};
-    ASIOCallbacks *               m_callbacks{nullptr};
+    ASIOCallbacks                 m_callbacks{}; // A copy, because the structure of the host may not stay
+    bool                          m_hasCallbacks{false};
     ASIOTime                      m_asioTime{0};
     ASIOTimeStamp                 m_theSystemTime{0};
     volatile UCHAR *              m_inputBuffers[NUMOFINPUTS * 2]{};
@@ -181,7 +216,8 @@ class CUSBAsio : public IASIO, public CUnknown
     TCHAR *                       m_desiredPath{nullptr};
     long                          m_inMap[NUMOFINPUTS]{};
     long                          m_outMap[NUMOFOUTPUTS]{};
-    long                          m_blockFrames{UAC_DEFAULT_ASIO_BUFFER_SIZE};
+    long                          m_periodFrames{UAC_DEFAULT_ASIO_BUFFER_SIZE}; // The driver setting, for 44.1 and 48 kHz
+    long                          m_blockFrames{UAC_DEFAULT_ASIO_BUFFER_SIZE};  // At the current sample rate
     long                          m_inputLatency{0};
     long                          m_outputLatency{0};
     ULONG                         m_activeInputs{0};
@@ -192,13 +228,8 @@ class CUSBAsio : public IASIO, public CUnknown
     bool                          m_isTimeInfoMode{false};
     bool                          m_isTcRead{false};
     TCHAR                         m_errorMessage[ERROR_MESSAGE_LENGTH]{};
-    bool                          m_requireSampleRateChange{0.};
-    ASIOSampleRate                m_nextSampleRate{0.};
-    bool                          m_isRequireAsioReset{false};
     bool                          m_isDropoutDetectionSetting{true};
     bool                          m_isSupportDropoutDetection{false};
-    LONG                          m_isRequireReportDropout{FALSE};
-    bool                          m_isRequireLatencyChange{false};
     bool                          m_outputReadySeen{false}; // Guarded by m_recBufferCS.
     HANDLE                        m_usbDeviceHandle{INVALID_HANDLE_VALUE};
     UAC_AUDIO_PROPERTY            m_audioProperty{0};
@@ -210,7 +241,8 @@ class CUSBAsio : public IASIO, public CUnknown
     wil::critical_section         m_deviceInfoCS;
     wil::critical_section         m_clientInfoCS;
     wil::critical_section         m_recBufferCS;
-    UCHAR *                       m_driverPlayBufferWithKsProperty{nullptr};
+    std::shared_ptr<UCHAR>        m_playBufferMemory; // Starts with a KSPROPERTY
+    std::shared_ptr<UCHAR>        m_recBufferMemory;
     UCHAR *                       m_driverPlayBuffer{nullptr};
     volatile UCHAR *              m_driverRecBuffer{nullptr};
     LONGLONG                      m_playReadyPosition{0};
@@ -220,14 +252,14 @@ class CUSBAsio : public IASIO, public CUnknown
     HANDLE                        m_stopEvent{nullptr};
     HANDLE                        m_workerThread{nullptr};
     LONG                          m_threadPriority{-2};
-    HANDLE                        m_asioResetEvent{nullptr};
-    HANDLE                        m_terminateAsioResetEvent{nullptr};
-    HANDLE                        m_asioResetThread{nullptr};
+    DWORD                         m_workerThreadId{0};
+    std::shared_ptr<WorkerState>  m_workerState;
+    std::shared_ptr<MessageState> m_messageState;
 
     static unsigned int __stdcall WorkerThread(
         _In_ void * Param
     );
-    static unsigned int __stdcall AsioResetThread(
+    static unsigned int __stdcall MessageThread(
         _In_ void * Param
     );
 
