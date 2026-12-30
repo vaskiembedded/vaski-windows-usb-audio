@@ -768,9 +768,35 @@ Outcome Run(bool uninstall, const Version & version)
 // Windows
 // ---------------------------------------------------------------------------------------------------------------------
 
+// Someone who works in another window during the setup must still see that it is done. Windows doesn't let a program in
+// the background take the keyboard, but it can put its window on top and flash its taskbar button.
+HRESULT CALLBACK MessageCallback(HWND window, UINT message, WPARAM, LPARAM, LONG_PTR)
+{
+    if (message == TDN_CREATED)
+    {
+        constexpr UINT c_KeepPlace = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, c_KeepPlace);
+        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, c_KeepPlace);
+        if (!SetForegroundWindow(window))
+        {
+            FLASHWINFO flash{sizeof(flash), window, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+            FlashWindowEx(&flash);
+        }
+    }
+    return S_OK;
+}
+
 void ShowMessage(PCWSTR icon, const std::wstring & instruction, const std::wstring & text)
 {
-    TaskDialog(nullptr, nullptr, c_Title, instruction.c_str(), text.c_str(), TDCBF_CLOSE_BUTTON, icon, nullptr);
+    TASKDIALOGCONFIG config{sizeof(config)};
+    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+    config.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    config.pszWindowTitle = c_Title;
+    config.pszMainIcon = icon;
+    config.pszMainInstruction = instruction.c_str();
+    config.pszContent = text.c_str();
+    config.pfCallback = MessageCallback;
+    TaskDialogIndirect(&config, nullptr, nullptr, nullptr);
 }
 
 bool Ask(const std::wstring & instruction, const std::wstring & text, const wchar_t * action)
