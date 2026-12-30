@@ -16,7 +16,7 @@ BEGIN
             VALUE "FileVersion", "0.1"
             VALUE "InternalName", "Vaski USB Audio settings"
             VALUE "LegalCopyright", "Copyright (c) 2026 Vaski Embedded BV"
-            VALUE "OriginalFilename", "USBAsioControlPanel.exe"
+            VALUE "OriginalFilename", "VaskiUSBAsioControlPanel.exe"
             VALUE "ProductName", "Vaski USB Audio"
             VALUE "ProductVersion", "0.1"
         END

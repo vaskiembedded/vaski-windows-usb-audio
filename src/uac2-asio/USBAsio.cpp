@@ -49,8 +49,8 @@ static LONG g_WorkerThread = 0;
 static constexpr double c_TwoRaisedTo32 = 4294967296.;
 static constexpr double c_TwoRaisedTo32Reciprocal = 1. / c_TwoRaisedTo32;
 
-#define ASIODRV_NAME            _T("USBAsio.dll")
-#define CONTROLPANELPROGRAMNAME L"USBAsioControlPanel.exe"
+#define ASIODRV_NAME            _T("VaskiUSBAsio.dll")
+#define CONTROLPANELPROGRAMNAME L"VaskiUSBAsioControlPanel.exe"
 #define PRODUCT_NAME            _T("Vaski USB Audio")
 
 // The name in the list of drivers of a music application. This is the only place where users see the word ASIO.

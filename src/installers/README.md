@@ -14,8 +14,8 @@ Each installer is a bundle, `LowLatencyAudioSetup.exe`. It runs three packages i
 
 | What | Where |
 | --- | --- |
-| `USBAsio.dll`, the ASIO driver, and the registry entries music apps find it by | `Program Files\Low-Latency Audio` |
-| `USBAsioControlPanel.exe` and `.pri`, plus its `Assets` folder | the same folder, because the ASIO driver starts the control panel from there |
+| `VaskiUSBAsio.dll`, the ASIO driver, and the registry entries music apps find it by | `Program Files\Low-Latency Audio` |
+| `VaskiUSBAsioControlPanel.exe` and `.pri`, plus its `Assets` folder | the same folder, because the ASIO driver starts the control panel from there |
 | `LowLatencyDriverSelector.exe` and `.pri` | the same folder |
 | `Microsoft.WindowsAppRuntime.Bootstrap.dll` and `Microsoft.Web.WebView2.Core.dll`, shared by both apps | the same folder |
 | The driver package: `USBAudio2-ACX.inf`, `.sys` and `.cat` | `Program Files\Low-Latency Audio\Driver`, and the Windows driver store |
@@ -47,9 +47,9 @@ If moving a device or deleting a package needs Windows to restart, the installer
 
 ## The ASIO driver registration
 
-The installer writes the same registry entries `USBAsio.dll` writes when it registers itself, instead of calling it to register itself. That way the entries come and go with the file. They are:
+The installer writes the same registry entries `VaskiUSBAsio.dll` writes when it registers itself, instead of calling it to register itself. That way the entries come and go with the file. They are:
 
-- `HKLM\SOFTWARE\Classes\CLSID\{B70E7E71-A8DE-4DA8-9D3D-9C81ADC5B35E}`, with `InprocServer32` pointing at `USBAsio.dll` and `ThreadingModel` set to `Apartment`
+- `HKLM\SOFTWARE\Classes\CLSID\{B70E7E71-A8DE-4DA8-9D3D-9C81ADC5B35E}`, with `InprocServer32` pointing at `VaskiUSBAsio.dll` and `ThreadingModel` set to `Apartment`
 - `HKLM\SOFTWARE\ASIO\<name>`, with `CLSID` and `Description`
 
 The name is `Vaski USB ASIO`. The Arm64 installer carries the Arm64X build of the DLL, so both x64 and Arm64 music apps can load it. If the ASIO driver's name or class ID changes in `src\uac2-asio\USBAsio.cpp`, change [Branding.wxi](low-latency-audio-installer/Branding.wxi) to match.

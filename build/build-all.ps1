@@ -10,7 +10,7 @@
     The installer is a bundle per platform, x64 and Arm64. Each bundle installs the Visual C++
     runtime and the Windows App Runtime, then one .msi with:
 
-      - the ASIO driver (USBAsio.dll) and the registry entries music apps find it by
+      - the ASIO driver (VaskiUSBAsio.dll) and the registry entries music apps find it by
       - the ASIO control panel, in the same folder, because the ASIO driver starts it from there
       - the Low-Latency Audio Driver Selector, where the customer chooses which devices use the
         low-latency driver
@@ -733,8 +733,8 @@ function Invoke-StageTarget {
         $asioPlatform = if ($buildPlatform -eq 'ARM64') { 'ARM64EC' } else { 'x64' }
         $asioOut = Join-Path $OutRoot "USBAsio\$asioPlatform\$Configuration"
 
-        Copy-Required -Source (Join-Path $asioOut 'USBAsio.dll') -DestinationFolder $app
-        Copy-Symbols -SourceFolder $asioOut -Name 'USBAsio' -DestinationFolder $symbols
+        Copy-Required -Source (Join-Path $asioOut 'VaskiUSBAsio.dll') -DestinationFolder $app
+        Copy-Symbols -SourceFolder $asioOut -Name 'VaskiUSBAsio' -DestinationFolder $symbols
 
         # The ASIO control panel. Its About page loads an image from Assets on disk.
         $controlPanelOut = Join-Path $OutRoot "USBAsioControlPanel\$buildPlatform\$Configuration"
@@ -779,7 +779,7 @@ function Invoke-StageTarget {
             throw 'A resources.pri was staged. Unpackaged apps load resources.pri before their own <exe name>.pri, so both apps would load it.'
         }
 
-        foreach ($binary in @('USBAsio.dll', 'USBAsioControlPanel.exe', 'LowLatencyDriverSelector.exe')) {
+        foreach ($binary in @('VaskiUSBAsio.dll', 'USBAsioControlPanel.exe', 'LowLatencyDriverSelector.exe')) {
             Assert-Machine -Path (Join-Path $app $binary) -BuildPlatform $buildPlatform
         }
 
@@ -901,7 +901,7 @@ function Invoke-SetupTarget {
             -Destination (Join-Path $DependenciesRoot "$runtimeArch\WindowsAppRuntimeInstall-$runtimeArch.exe") `
             -Version $windowsAppSdkVersion
 
-        if (-not (Test-Path (Join-Path $StagingRoot "$buildPlatform\app\USBAsio.dll"))) {
+        if (-not (Test-Path (Join-Path $StagingRoot "$buildPlatform\app\VaskiUSBAsio.dll"))) {
             throw "Nothing is staged for $buildPlatform. Run the Stage target first."
         }
 

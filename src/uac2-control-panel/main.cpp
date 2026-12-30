@@ -746,7 +746,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
 int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 {
     // An ASIO application can ask for the control panel more than once. Show the one that is open.
-    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\USBAsioControlPanel");
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\VaskiUSBAsioControlPanel");
     if ((mutex != nullptr) && (GetLastError() == ERROR_ALREADY_EXISTS))
     {
         const HWND open = FindWindowW(nullptr, L"USB Audio Settings");

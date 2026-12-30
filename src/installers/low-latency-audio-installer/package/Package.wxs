@@ -102,15 +102,15 @@
       App SDK files they both carry are byte for byte the same: build-all.ps1 checks both while it
       stages.
 
-      The control panel has to sit in the same folder as USBAsio.dll. The ASIO driver starts it
+      The control panel has to sit in the same folder as VaskiUSBAsio.dll. The ASIO driver starts it
       from there when a music app asks for its control panel.
     -->
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
 
       <Component>
-        <File Id="UsbAsioDll" Source="$(var.AppStagingFolder)\USBAsio.dll" KeyPath="yes" />
+        <File Id="UsbAsioDll" Source="$(var.AppStagingFolder)\VaskiUSBAsio.dll" KeyPath="yes" />
 
-        <!-- What USBAsio.dll writes when it registers itself, so the registration comes and goes
+        <!-- What VaskiUSBAsio.dll writes when it registers itself, so the registration comes and goes
              with the file instead of depending on self-registration. -->
         <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\$(var.AsioClsid)">
           <RegistryValue Type="string" Value="$(var.AsioDriverName)" />
@@ -127,10 +127,10 @@
       </Component>
 
       <Component>
-        <File Id="ControlPanelExe" Source="$(var.AppStagingFolder)\USBAsioControlPanel.exe" KeyPath="yes" />
+        <File Id="ControlPanelExe" Source="$(var.AppStagingFolder)\USBAsioControlPanel.exe" Name="VaskiUSBAsioControlPanel.exe" KeyPath="yes" />
       </Component>
       <Component>
-        <File Id="ControlPanelPri" Source="$(var.AppStagingFolder)\USBAsioControlPanel.pri" KeyPath="yes" />
+        <File Id="ControlPanelPri" Source="$(var.AppStagingFolder)\USBAsioControlPanel.pri" Name="VaskiUSBAsioControlPanel.pri" KeyPath="yes" />
       </Component>
 
       <Component>
@@ -172,7 +172,7 @@
       <Shortcut Id="ControlPanelShortcut"
                 Name="$(var.ControlPanelShortcutName)"
                 Description="Change the ASIO buffer size and other settings."
-                Target="[INSTALLFOLDER]USBAsioControlPanel.exe"
+                Target="[INSTALLFOLDER]VaskiUSBAsioControlPanel.exe"
                 WorkingDirectory="INSTALLFOLDER" />
       <RemoveFolder Id="RemoveShortcutFolder" On="uninstall" />
       <RegistryValue Root="HKCU"

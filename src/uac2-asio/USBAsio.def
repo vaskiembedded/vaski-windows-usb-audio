@@ -1,4 +1,4 @@
-LIBRARY			usbasio
+LIBRARY			VaskiUSBAsio
 SECTIONS
 				.interprocess			READ WRITE SHARED
 EXPORTS	

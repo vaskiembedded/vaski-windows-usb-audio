@@ -36,14 +36,14 @@
              We stage it in the Arm64 platform staging folder to keep the installer simple-->
 
         <!--
-        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\USBAsio.dll" Vital="true" SelfRegCost="1"/>
-        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\USBAsio.pdb" />
+        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\VaskiUSBAsio.dll" Vital="true" SelfRegCost="1"/>
+        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\VaskiUSBAsio.pdb" />
         -->
         
-        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\USBAsioControlPanel.exe" Vital="true" />
+        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\USBAsioControlPanel.exe" Name="VaskiUSBAsioControlPanel.exe" Vital="true" />
         <!-- WinAppSDK / WinUI3 -->
         <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\Microsoft.WindowsAppRuntime.Bootstrap.dll" />
-        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\USBAsioControlPanel.pri" />
+        <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\USBAsioControlPanel.pri" Name="VaskiUSBAsioControlPanel.pri" />
         <File Source="$(StagingSourceRootFolder)\$(var.Platform)\$(var.Configuration)\USBAsioControlPanel.winmd" />
 
         <!-- WebView2 -->
