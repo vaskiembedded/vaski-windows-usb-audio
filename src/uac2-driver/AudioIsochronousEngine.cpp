@@ -1840,7 +1840,8 @@ void AudioIsochronousEngine::RecoverStream()
                 isDone = NT_SUCCESS(status);
                 TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "stream recovery %!STATUS!, %u attempts left", status, m_streamRecoveriesLeft);
             }
-            if (isDone)
+            // If the first attempt succeeds, the format and the latency are as before, and the application can just continue.
+            if (isDone && ((m_streamRecoveriesLeft == 0) || !isFirstAttempt))
             {
                 RequestAsioReset();
             }

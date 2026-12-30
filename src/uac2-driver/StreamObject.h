@@ -378,6 +378,11 @@ class StreamObject
     NONPAGED_CODE_SEG
     bool HasRunWell() const;
 
+    // A transfer completed without being on the bus.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void RecordMissedTransfer();
+
     // Compares the bus frame a completed transfer started in with the end of the previous transfer.
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
@@ -625,16 +630,10 @@ class StreamObject
         _In_ PDEVICE_CONTEXT deviceContext
     );
 
-    // Moves the output when it has slipped against the input on the bus. Returns false if the stream must restart instead.
+    // True when transfers have missed their bus frames, and only a new stream has the normal latency again.
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
-    bool FollowFrameSlips(
-        _In_ LONGLONG           completedPackets,
-        _In_ ULONG              settlePackets,
-        _In_ ULONG              outputPacketsPerMs,
-        _In_ bool               isLeadApplied,
-        _Inout_ BUFFER_PROPERTY & outputRemainder
-    );
+    bool IsRestartNeeded() const;
 
     // Skips the input that was overwritten while the ASIO application was late, and the same time of output.
     __drv_maxIRQL(PASSIVE_LEVEL)
@@ -695,10 +694,7 @@ class StreamObject
     ULONG                 m_outputExpectedFrame{0};
     bool                  m_isInputExpectedFrameKnown{false};
     bool                  m_isOutputExpectedFrameKnown{false};
-    static constexpr LONG c_maxFollowedSlipMs = 2;
-    LONG                  m_outputLagMs{0}; // Output slip minus input slip that the output position allows for
-    LONG                  m_newOutputLagMs{0};
-    LONGLONG              m_newOutputLagSincePacket{0LL};
+    volatile LONG         m_areTransfersMissed{FALSE}; // Transfers were sent too late for their bus frames
 
     // Difference between the index of a completed transfer and the one its packet count gives, or -1.
     LONG m_inputIndexOffset{-1};

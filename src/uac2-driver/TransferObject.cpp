@@ -443,7 +443,7 @@ TransferObject::SetUrbIsochronousParametersInput(
         {
             m_urb->UrbIsochronousTransfer.IsoPacket[i].Offset = i * m_isoPacketSize;
             m_urb->UrbIsochronousTransfer.IsoPacket[i].Length = m_isoPacketSize;
-            m_urb->UrbIsochronousTransfer.IsoPacket[i].Status = 0;
+            m_urb->UrbIsochronousTransfer.IsoPacket[i].Status = USBD_STATUS_NOT_ACCESSED; // See UpdateTransferredBytesInThisIrp
             m_isoPacketBuffer[i] = &(m_dataBuffer[m_urb->UrbIsochronousTransfer.IsoPacket[i].Offset]);
             // Do not initialize m_isoPacketLength as it will be referenced in MixingEngineThread.
             // m_isoPacketLength[i]                              = 0;
@@ -1159,9 +1159,26 @@ TransferObject::UpdateTransferredBytesInThisIrp(ULONG & transferredBytesInThisIr
             for (ULONG i = 0; i < m_urb->UrbIsochronousTransfer.NumberOfPackets; ++i)
             {
                 USBD_STATUS usbdStatus = m_urb->UrbIsochronousTransfer.IsoPacket[i].Status;
+
+                //
+                // A transfer that is sent too late for its bus frames succeeds, but its packets stay as they were sent, with the
+                // maximum length. They hold no samples. The length alone doesn't tell, since a real packet can be that long.
+                //
+                if ((m_urb->UrbIsochronousTransfer.IsoPacket[i].Length == m_isoPacketSize) &&
+                    ((usbdStatus == USBD_STATUS_NOT_ACCESSED) || (m_urb->UrbIsochronousTransfer.TransferBufferLength == 0)))
+                {
+                    if (i == 0)
+                    {
+                        TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "in frame %u iso packet %u : not transferred, status %08x, transfer length %u, %u errors", m_urb->UrbIsochronousTransfer.StartFrame, i, usbdStatus, m_urb->UrbIsochronousTransfer.TransferBufferLength, m_urb->UrbIsochronousTransfer.ErrorCount);
+                    }
+                    m_urb->UrbIsochronousTransfer.IsoPacket[i].Length = 0;
+                    m_streamObject->RecordMissedTransfer();
+                    continue;
+                }
                 if (!USBD_SUCCESS(usbdStatus))
                 {
                     TraceEvents(TRACE_LEVEL_ERROR, TRACE_DEVICE, "in frame %u iso packet %d : failed with status %08x, %d bytes", m_urb->UrbIsochronousTransfer.StartFrame, i, usbdStatus, m_urb->UrbIsochronousTransfer.IsoPacket[i].Length);
+                    m_urb->UrbIsochronousTransfer.IsoPacket[i].Length = 0;
                     status = STATUS_UNSUCCESSFUL;
                 }
                 else
@@ -1244,6 +1261,11 @@ TransferObject::UpdateTransferredBytesInThisIrp(ULONG & transferredBytesInThisIr
             }
             // For isochronous out, IsoPacket[].Length field is not updated by the USB stack.
             transferredBytesInThisIrp = m_urb->UrbIsochronousTransfer.TransferBufferLength;
+            if ((transferredBytesInThisIrp == 0) && (m_isoPacketLength[0] != 0))
+            {
+                TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "out frame %u : not transferred", m_urb->UrbIsochronousTransfer.StartFrame);
+                m_streamObject->RecordMissedTransfer();
+            }
         }
         break;
         case IsoDirection::Feedback: {

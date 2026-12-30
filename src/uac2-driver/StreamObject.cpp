@@ -1330,8 +1330,7 @@ bool StreamObject::IsOutputPacketOverlapWithEstimatePosition(
 {
     PAGED_CODE();
 
-    // The output packets that are free again follow from the input, which runs m_outputLagMs ahead of the output.
-    const LONGLONG outputPacket = m_outputProcessedPacket + (static_cast<LONGLONG>(m_outputLagMs) * (m_deviceContext->FramesPerMs >> (outputInterval - 1)));
+    const LONGLONG outputPacket = m_outputProcessedPacket;
 
     TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - Out processed packet %llu, estimated packet %llu, out limit %u", m_outputProcessedPacket, m_inputEstimatedPacket, outLimit);
 
@@ -1677,6 +1676,13 @@ bool StreamObject::HasRunWell() const
 
 _Use_decl_annotations_
 NONPAGED_CODE_SEG
+void StreamObject::RecordMissedTransfer()
+{
+    InterlockedExchange(&m_areTransfersMissed, TRUE);
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
 void StreamObject::RecordStartFrame(
     bool  isInput,
     ULONG startFrame,
@@ -1712,48 +1718,17 @@ bool StreamObject::IsRundownComplete() const
 
 _Use_decl_annotations_
 PAGED_CODE_SEG
-bool StreamObject::FollowFrameSlips(
-    LONGLONG          completedPackets,
-    ULONG             settlePackets,
-    ULONG             outputPacketsPerMs,
-    bool              isLeadApplied,
-    BUFFER_PROPERTY & outputRemainder
-)
+bool StreamObject::IsRestartNeeded() const
 {
     PAGED_CODE();
 
-    const LONG lagMs = m_outputFrameSlip - m_inputFrameSlip;
-
-    if (lagMs != m_newOutputLagMs)
-    {
-        // The other direction may report the same slip soon.
-        m_newOutputLagMs = lagMs;
-        m_newOutputLagSincePacket = completedPackets;
-        return true;
-    }
-    if ((lagMs == m_outputLagMs) || ((completedPackets - m_newOutputLagSincePacket) < static_cast<LONGLONG>(settlePackets)))
-    {
-        return true;
-    }
-
-    const LONG changeMs = lagMs - m_outputLagMs;
-
-    TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "the output now runs %d ms later than the input, before %d ms", lagMs, m_outputLagMs);
-    m_outputLagMs = lagMs;
-    if (!isLeadApplied)
-    {
-        // The lead is still to be set, which allows for the lag.
-        return true;
-    }
-    if ((changeMs > c_maxFollowedSlipMs) || (changeMs < -c_maxFollowedSlipMs))
-    {
-        return false;
-    }
-
-    // Write the output so much earlier or later in the queue that it leads the input by the same time as before.
-    m_outputProcessedPacket -= static_cast<LONGLONG>(changeMs) * outputPacketsPerMs;
-    outputRemainder.Buffer = nullptr;
-    return true;
+    //
+    // Wait until the stream has run for a while, so a busy system doesn't make it restart all the time.
+    //
+    // After a gap in the output, a device can ask for the samples that it missed and keep them in its own buffer. The sound can
+    // be damaged until it has them all, and that time is added to the latency for good. A new stream starts normally.
+    //
+    return HasRunWell() && ((m_inputFrameSlip != 0) || (m_outputFrameSlip != 0) || (m_areTransfersMissed != FALSE));
 }
 
 _Use_decl_annotations_
@@ -2209,12 +2184,10 @@ void StreamObject::MixingEngineThreadMain(
         }
 
         LONGLONG playReadyPosition = {0};
-        bool     isApplicationReady = false;
         if (isAsioBufferReady)
         {
             const ULONG readySamples = asioBufferObject->UpdateReadyPosition();
             m_asioReadyPosition += readySamples;
-            isApplicationReady = (readySamples != 0);
 
             if (asioBufferObject->IsUserSpaceThreadOutputReady())
             {
@@ -2248,14 +2221,21 @@ void StreamObject::MixingEngineThreadMain(
         // The determined packet will be recorded in StreamObject::m_inputEstimatedPacket.
         DeterminePacket(inCompletedPacket, usbBusTimeDiff, basePacketsPerIrp, basePacketsPerMs);
 
-        if (hasInputIsochronousInterface && hasOutputIsochronousInterface &&
-            !FollowFrameSlips(inCompletedPacket, inputPacketsPerIrp * numIrp, outputPacketsPerMs, safetyOffsetApplied, outRemainder))
+        if (hasInputIsochronousInterface && hasOutputIsochronousInterface && IsRestartNeeded())
         {
+            TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "transfers were missed, the stream restarts");
+            if (handleAsioBuffer)
+            {
+                asioBufferObject->SetRecDeviceStatus(DeviceStatuses::OverloadDetected);
+            }
             m_audioIsochronousEngine->HandleStreamFailure(this);
             break;
         }
 
-        if (handleAsioBuffer && isApplicationReady && hasInputIsochronousInterface &&
+        // While the application is late, the input stops one period after the last buffer that it returned.
+        const bool isInputWanted = handleAsioBuffer && ((m_asioReadyPosition + asioBufferObject->GetBufferPeriod()) > m_inputAsioBufferedPosition);
+
+        if (isInputWanted && hasInputIsochronousInterface &&
             SkipOverwrittenInput(inputPacketsPerIrp, numIrp, inputPacketsPerMs, outputPacketsPerMs, inRemainder, outRemainder))
         {
             asioBufferObject->SetRecDeviceStatus(DeviceStatuses::OverloadDetected);
@@ -2357,7 +2337,7 @@ void StreamObject::MixingEngineThreadMain(
                     if (hasInputIsochronousInterface && hasOutputIsochronousInterface)
                     {
                         // The offset is the lead over the input, some of which this loop may have processed already.
-                        const LONGLONG lead = (m_outputProcessedPacket << (outputInterval - 1)) - (m_inputProcessedPacket << (inputInterval - 1)) + (static_cast<LONGLONG>(m_outputLagMs) * m_deviceContext->FramesPerMs);
+                        const LONGLONG lead = (m_outputProcessedPacket << (outputInterval - 1)) - (m_inputProcessedPacket << (inputInterval - 1));
                         outAdjustedBuffersCount = (lead > 0) ? static_cast<ULONGLONG>(lead) : 0ULL;
                     }
 
@@ -2497,7 +2477,7 @@ void StreamObject::MixingEngineThreadMain(
         }
 
         ULONG dpcOffset = outputPacketsPerIrp;
-        LONG  safetyOffset = (LONG)(m_outputProcessedPacket - m_inputProcessedPacket) + (m_outputLagMs * (LONG)outputPacketsPerMs) - (LONG)m_audioIsochronousEngine->GetUsbLatency().InputOffsetFrame - (LONG)(dpcOffset);
+        LONG  safetyOffset = (LONG)(m_outputProcessedPacket - m_inputProcessedPacket) - (LONG)m_audioIsochronousEngine->GetUsbLatency().InputOffsetFrame - (LONG)(dpcOffset);
         if (safetyOffset < (LONG)(outMinOffsetFrame) &&
             (asioBufferObject != nullptr) && asioBufferObject->IsRecHeaderRegistered() &&
             (hasOutputIsochronousInterface && hasInputIsochronousInterface))
