@@ -103,6 +103,34 @@ static const ULONG c_FrameRateList[] = {
 };
 static const ULONG c_FrameRateListNumber = sizeof(c_FrameRateList) / sizeof(c_FrameRateList[0]);
 
+// The delay inside a device, from its USB input to its USB output, in samples. The driver only knows its own buffers, and the
+// device doesn't report this. It was measured as the loopback round trip minus the driver's buffers. It is the same for every
+// buffer size and with Safe Mode on or off.
+struct DeviceDelay
+{
+    USHORT VendorId;
+    USHORT ProductId;
+    ULONG  SampleRate;
+    long   Samples;
+};
+static constexpr DeviceDelay c_DeviceDelays[] = {
+    {0xAA54, 0x7F0B, 44100, 180}, // Rodec MX Modular
+    {0xAA54, 0x7F0B, 48000, 150},
+    {0xAA54, 0x7F0B, 96000, 180},
+};
+
+static long GetDeviceDelay(USHORT vendorId, USHORT productId, ULONG sampleRate)
+{
+    for (const DeviceDelay & delay : c_DeviceDelays)
+    {
+        if ((delay.VendorId == vendorId) && (delay.ProductId == productId) && (delay.SampleRate == sampleRate))
+        {
+            return delay.Samples;
+        }
+    }
+    return 0;
+}
+
 HRESULT RegisterAsioDriver()
 {
     HRESULT result = RegisterAsioDriver(IID_ASIO_DRIVER, ASIODRV_NAME, DRIVER_NAME, DRIVER_NAME, TEXT("Apartment"));
@@ -1544,6 +1572,11 @@ bool CUSBAsio::GetLatency()
     //
     m_inputLatency += m_blockFrames;
     m_outputLatency += m_blockFrames;
+
+    // Only the sum could be measured, so each direction gets half. A host uses the sum to line up a recording with what it played.
+    const long deviceDelay = GetDeviceDelay(m_audioProperty.VendorId, m_audioProperty.ProductId, (ULONG)m_sampleRate);
+    m_inputLatency += deviceDelay / 2;
+    m_outputLatency += deviceDelay - (deviceDelay / 2);
 
     info_print_(_T("latency is in:%d, out:%d samples.\n"), m_inputLatency, m_outputLatency);
 
