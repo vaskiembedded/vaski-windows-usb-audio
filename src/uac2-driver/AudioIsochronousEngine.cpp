@@ -87,6 +87,10 @@ static constexpr ULONG c_largeBufferPeriod = 384;
 static constexpr ULONG c_minimumOutputReserve = 0;
 static constexpr ULONG c_maximumOutputReserve = 4 * 8; // Larger values of the override select the normal reserve
 
+// Extra output samples sent once after a stream starts, in samples at 48 kHz. See GetStartupFillSamples.
+static constexpr ULONG c_startupFill = 12;
+static constexpr ULONG c_maximumStartupFill = 48; // Larger values of the override select the normal fill
+
 static const int g_SettingsCount = sizeof(g_DriverSettingsTable) / sizeof(g_DriverSettingsTable[0]);
 
 // INTERNAL_PARAMETERS Registry Value Name
@@ -4923,6 +4927,29 @@ NTSTATUS AudioIsochronousEngine::SetOutputReserve(
     PAGED_CODE();
 
     return ChangeBuffering(nullptr, nullptr, &outputReserve);
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::SetStartupFill(
+    ULONG startupFill
+)
+{
+    PAGED_CODE();
+
+    // Used by the next stream that starts.
+    InterlockedExchange(reinterpret_cast<volatile LONG *>(&m_startupFillOverride), static_cast<LONG>(startupFill));
+
+    return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+ULONG AudioIsochronousEngine::GetStartupFillSamples() const
+{
+    const ULONG startupFill = (m_startupFillOverride <= c_maximumStartupFill) ? m_startupFillOverride : c_startupFill;
+
+    return static_cast<ULONG>((static_cast<ULONGLONG>(startupFill) * m_audioStreamPropertySet.AudioProperty.SampleRate + 24000) / 48000);
 }
 
 PAGED_CODE_SEG

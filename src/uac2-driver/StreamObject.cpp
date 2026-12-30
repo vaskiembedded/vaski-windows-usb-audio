@@ -639,6 +639,16 @@ StreamObject::CalculateTransferSizeAndSetURB(
     }
     m_inputPrevWritePosition = inPosition;
 
+    if ((m_transferObjectFeedback[irpIndex] != nullptr) && (m_outputTransferCount < c_startupFillTransfer))
+    {
+        ++m_outputTransferCount;
+        if (m_outputTransferCount == c_startupFillTransfer)
+        {
+            // The packets below each take at most one sample more than normal, until all of these are sent.
+            AddCompensateSamples(static_cast<LONG>(m_audioIsochronousEngine->GetStartupFillSamples()));
+        }
+    }
+
     if ((m_audioIsochronousEngine->GetAudioStreamPropertySet().IsDeviceSynchronous) || ((m_streamStatus & toInt(c_ioStable)) != (ULONG)toInt(c_ioStable) && !m_feedbackStable) || (lockDelayCount != 0) || (requiredSamples < numPackets))
     {
         TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "preparing output packets by calculation (independent to input)...");

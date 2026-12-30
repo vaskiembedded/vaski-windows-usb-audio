@@ -264,6 +264,15 @@ ACX_PROPERTY_ITEM s_CircuitPropertyItems[] = {
         0,                                        // PVOID Reserved;
         0,                                        // ULONG ControlCb;
         sizeof(ULONG),                            // ULONG ValueCb;
+    },
+    {
+        &KSPROPSETID_LowLatencyAudio,             // const GUID * Set;
+        toInt(KsPropertyUACLowLatencyAudio::SetStartupFill),
+        ACX_PROPERTY_ITEM_FLAG_SET,               // ULONG Flags;
+        EvtUSBAudioAcxDriverSetStartupFill,       // PFN_ACX_OBJECT_PROCESS_REQUEST EvtAcxObjectProcessRequest;
+        0,                                        // PVOID Reserved;
+        0,                                        // ULONG ControlCb;
+        sizeof(ULONG),                            // ULONG ValueCb;
     }
 };
 

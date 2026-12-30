@@ -713,6 +713,9 @@ class StreamObject
 
     LONG m_compensateSamples{0};
 
+    static constexpr ULONG c_startupFillTransfer = 32; // The device's buffers have settled by then
+    ULONG                  m_outputTransferCount{0};   // Stops at c_startupFillTransfer
+
     ULONG m_inputLastProcessedIrpIndex{0};
     ULONG m_outputLastProcessedIrpIndex{0};
     ULONG m_inputNextIrpIndex{0};

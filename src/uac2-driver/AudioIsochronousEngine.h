@@ -752,6 +752,23 @@ class AudioIsochronousEngine
         _In_ ULONG outputReserve
     );
 
+    // For measurements: replaces the start-up fill, in samples at 48 kHz, until the driver is unloaded.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS
+    SetStartupFill(
+        _In_ ULONG startupFill
+    );
+
+    // The number of extra samples to send once after the output starts, at the current sample rate. A device's feedback can
+    // take seconds to follow its real clock. Until then the output is a little too slow for a fast clock, and without this
+    // reserve the device's own buffer can run empty, which is heard as a click.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    ULONG
+    GetStartupFillSamples() const;
+
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
     _Success_(NT_SUCCESS(return))
@@ -1224,6 +1241,7 @@ class AudioIsochronousEngine
     bool                           m_exclusiveInputFormatSet{false}; // One of the owner's streams has set the format
     bool                           m_exclusiveOutputFormatSet{false};
     ULONG                          m_outputReserveOverride{MAXULONG}; // See SetOutputReserve
+    volatile ULONG                 m_startupFillOverride{MAXULONG};   // See SetStartupFill
     ULONG                          m_defaultSampleRate{UAC_DEFAULT_SAMPLE_RATE};
     DEVICE_FORMAT                  m_ordinaryFormat{}; // Valid while the device has an owner
     WDFFILEOBJECT                  m_resetRequestOwner{};

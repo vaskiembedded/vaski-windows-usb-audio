@@ -145,6 +145,7 @@ enum class KsPropertyUACLowLatencyAudio
     GetSafeMode = 22,
     SetSafeMode = 23,
     SetOutputReserve = 24, // For measurements, not saved
+    SetStartupFill = 25,   // For measurements, not saved
 };
 
 constexpr int toInt(KsPropertyUACLowLatencyAudio Property)
