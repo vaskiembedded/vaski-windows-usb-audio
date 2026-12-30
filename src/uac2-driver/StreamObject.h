@@ -286,6 +286,13 @@ class StreamObject
 
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
+    bool IsInputAtSampleRate(
+        _In_ ULONG numberOfPackets,
+        _In_ ULONG samples
+    );
+
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
     bool CheckInputStability(
         _In_ ULONG index,
         _In_ ULONG numberOfPacketsInThisIrp,
@@ -713,7 +720,14 @@ class StreamObject
 
     LONG m_compensateSamples{0};
 
-    static constexpr ULONG c_startupFillTransfer = 32; // The device's buffers have settled by then
+    // The input counts as stable once this many milliseconds in a row had the expected number of samples, or after the
+    // longest wait.
+    static constexpr ULONG c_inputStableMs = 8;
+    static constexpr ULONG c_inputStableMaxWaitMs = 1000;
+    ULONG                  m_inputAtRateMs{0};
+    ULONG                  m_inputStableWaitMs{0};
+
+    static constexpr ULONG c_startupFillTransfer = 12; // Counted from when the input is stable
     ULONG                  m_outputTransferCount{0};   // Stops at c_startupFillTransfer
 
     ULONG m_inputLastProcessedIrpIndex{0};

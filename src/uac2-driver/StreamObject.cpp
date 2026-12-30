@@ -639,7 +639,8 @@ StreamObject::CalculateTransferSizeAndSetURB(
     }
     m_inputPrevWritePosition = inPosition;
 
-    if ((m_transferObjectFeedback[irpIndex] != nullptr) && (m_outputTransferCount < c_startupFillTransfer))
+    if ((m_transferObjectFeedback[irpIndex] != nullptr) && ((m_streamStatus & toInt(c_ioStable)) == (ULONG)toInt(c_ioStable)) &&
+        (m_outputTransferCount < c_startupFillTransfer))
     {
         ++m_outputTransferCount;
         if (m_outputTransferCount == c_startupFillTransfer)
@@ -1388,6 +1389,42 @@ void StreamObject::IncrementOutputProcessedPacket()
 
 _Use_decl_annotations_
 NONPAGED_CODE_SEG
+bool StreamObject::IsInputAtSampleRate(
+    ULONG numberOfPackets,
+    ULONG samples
+)
+{
+    //
+    // After a sample rate change, a device can send too few samples until its clock has settled. The output already runs at
+    // the full rate, so if the audio started in that time, the output would get ahead of the input and use up the ASIO buffers
+    // for as long as the stream runs.
+    //
+    const ULONG packetsPerSec = m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.PacketsPerSec;
+
+    if ((packetsPerSec == 0) || (numberOfPackets == 0))
+    {
+        return true;
+    }
+
+    const ULONG transferMs = max((numberOfPackets * 1000) / packetsPerSec, 1);
+    const LONG  expectedSamples = static_cast<LONG>((static_cast<ULONGLONG>(m_audioIsochronousEngine->GetAudioStreamPropertySet().AudioProperty.SampleRate) * numberOfPackets) / packetsPerSec);
+    const LONG  difference = static_cast<LONG>(samples) - expectedSamples;
+    const LONG  tolerance = 2 + (expectedSamples / 64);
+
+    m_inputAtRateMs = ((difference >= -tolerance) && (difference <= tolerance)) ? (m_inputAtRateMs + transferMs) : 0;
+    m_inputStableWaitMs += transferMs;
+
+    if ((m_inputAtRateMs < c_inputStableMs) && (m_inputStableWaitMs < c_inputStableMaxWaitMs))
+    {
+        return false;
+    }
+
+    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "input stable after %u ms, at the sample rate for %u ms", m_inputStableWaitMs, m_inputAtRateMs);
+    return true;
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
 bool StreamObject::CheckInputStability(
     ULONG index,
     ULONG numberOfPacketsInThisIrp,
@@ -1404,7 +1441,7 @@ bool StreamObject::CheckInputStability(
 
     if (!(m_streamStatus & toInt(StreamStatuses::InputStable)))
     {
-        if (invalidPacket == 0)
+        if ((invalidPacket == 0) && IsInputAtSampleRate(numberOfPacketsInThisIrp, transferredSamplesInThisIrp))
         {
             TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, "now input may be stable, frame %d, transferred bytes %d.", startFrameInThisIrp, transferredBytesInThisIrp);
             InterlockedOr(reinterpret_cast<volatile LONG *>(&m_streamStatus), toInt(StreamStatuses::InputStable));
