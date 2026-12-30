@@ -4104,6 +4104,32 @@ void AudioIsochronousEngine::GetSharingState(
 
 PAGED_CODE_SEG
 _Use_decl_annotations_
+NTSTATUS AudioIsochronousEngine::GetTimingStatistics(
+    UAC_TIMING_STATISTICS & timingStatistics
+)
+{
+    PAGED_CODE();
+
+    // The caller's buffer may be pageable, so the copy made while holding the spin lock goes to nonpaged memory first.
+    UAC_TIMING_STATISTICS * snapshot = new (POOL_FLAG_NON_PAGED, DRIVER_TAG) UAC_TIMING_STATISTICS;
+    RETURN_NTSTATUS_IF_TRUE(snapshot == nullptr, STATUS_INSUFFICIENT_RESOURCES);
+    RtlZeroMemory(snapshot, sizeof(*snapshot));
+
+    AcquireStreamWaitLock();
+    if (m_streamObject != nullptr)
+    {
+        m_streamObject->TakeTimingStatistics(*snapshot);
+    }
+    ReleaseStreamWaitLock();
+
+    timingStatistics = *snapshot;
+    delete snapshot;
+
+    return STATUS_SUCCESS;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
 bool AudioIsochronousEngine::HasAsioOwnership()
 {
     bool hasAsioOwnership = false;

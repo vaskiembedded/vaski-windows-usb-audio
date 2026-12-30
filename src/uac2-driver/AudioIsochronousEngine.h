@@ -646,6 +646,14 @@ class AudioIsochronousEngine
     PAGED_CODE_SEG
     _Success_(NT_SUCCESS(return))
     NTSTATUS
+    GetTimingStatistics(
+        _Out_ UAC_TIMING_STATISTICS & timingStatistics
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS
     GetAsioOwnership(
         _In_ WDFFILEOBJECT fileObject
     );

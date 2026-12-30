@@ -199,6 +199,12 @@ class StreamObject
 
     __drv_maxIRQL(DISPATCH_LEVEL)
     NONPAGED_CODE_SEG
+    void TakeTimingStatistics(
+        _Out_ UAC_TIMING_STATISTICS & timingStatistics
+    );
+
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
     ULONG
     GetStartFrame(
         _In_ IsoDirection direction,
@@ -539,6 +545,28 @@ class StreamObject
 
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
+    void UpdateBusClock(
+        _In_ ULONG busFrame
+    );
+
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    LONGLONG GetTimeUntilBusUs(
+        _In_ ULONG     firstFrame,
+        _In_ LONGLONG  packet,
+        _In_ ULONG     packetsPerMs,
+        _In_ ULONGLONG currentTimeUs
+    ) const;
+
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void RecordTiming(
+        _Inout_ UAC_TIMING_DISTRIBUTION & distribution,
+        _In_ LONGLONG                     timeUs
+    );
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
     void MixingEngineThreadMain(
         _In_ PDEVICE_CONTEXT deviceContext
     );
@@ -608,6 +636,19 @@ class StreamObject
     ULONG    m_feedbackIsoFrameDelay{0};
 
     ULONG m_startIsoFrame{0};
+    ULONG m_inputFirstIsoFrame{0};
+    ULONG m_outputFirstIsoFrame{0};
+
+    // Performance counter time at which bus frame 0 would have started. The bus clock drifts against the
+    // performance counter, so this is the smallest value seen in the last two periods.
+    static constexpr ULONGLONG c_busClockPeriodUs = 250000ULL;
+    ULONGLONG                  m_busClockPeriodStartUs{0ULL};
+    LONGLONG                   m_busClockCurrentUs{MAXLONGLONG};
+    LONGLONG                   m_busClockPreviousUs{MAXLONGLONG};
+    volatile LONGLONG          m_busClockUs{MAXLONGLONG}; // MAXLONGLONG until it is known
+
+    KSPIN_LOCK            m_timingSpinLock{};
+    UAC_TIMING_STATISTICS m_timingStatistics{};
 
     WDFSPINLOCK m_positionSpinLock{nullptr};
 

@@ -140,6 +140,7 @@ enum class KsPropertyUACLowLatencyAudio
     GetAsioDevice = 18,
     GetSharingState = 19,
     SetDefaultSampleRate = 20,
+    GetTimingStatistics = 21,
 };
 
 constexpr int toInt(KsPropertyUACLowLatencyAudio Property)
@@ -229,6 +230,28 @@ typedef struct UAC_SHARING_STATE_
     UACDeviceOwner Owner;
     ULONG          OwnerProcessId; // 0 when Owner is None
 } UAC_SHARING_STATE, *PUAC_SHARING_STATE;
+
+constexpr ULONG UAC_TIMING_BUCKETS = 128;
+constexpr ULONG UAC_TIMING_BUCKET_US = 50;
+
+// The first bucket also counts negative values, and the last one everything beyond the range.
+typedef struct UAC_TIMING_DISTRIBUTION_
+{
+    ULONG Count;
+    LONG  MinimumUs; // Valid when Count is not 0
+    LONG  MaximumUs; // Valid when Count is not 0
+    ULONG Buckets[UAC_TIMING_BUCKETS];
+} UAC_TIMING_DISTRIBUTION, *PUAC_TIMING_DISTRIBUTION;
+
+// Reading the statistics starts a new measurement. All counts are 0 when nothing is streaming.
+typedef struct UAC_TIMING_STATISTICS_
+{
+    UAC_TIMING_DISTRIBUTION WakeInterval;    // Time between two wake-ups of the mixing thread
+    UAC_TIMING_DISTRIBUTION ProcessingTime;  // Time that the mixing thread works after a wake-up
+    UAC_TIMING_DISTRIBUTION OutputMargin;    // Time left before output data goes on the bus, when it has been written
+    UAC_TIMING_DISTRIBUTION InputCompletion; // Delay from the end of an input transfer on the bus to its completion
+    UAC_TIMING_DISTRIBUTION ClientResponse;  // Time an ASIO application takes from the notification to its output
+} UAC_TIMING_STATISTICS, *PUAC_TIMING_STATISTICS;
 
 typedef struct UAC_CHANNEL_INFO_
 {

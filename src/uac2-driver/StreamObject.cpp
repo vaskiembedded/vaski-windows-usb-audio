@@ -86,6 +86,7 @@ StreamObject::StreamObject(
     AddRef();
 
     KeInitializeEvent(&m_noPendingRequestEvent, NotificationEvent, FALSE);
+    KeInitializeSpinLock(&m_timingSpinLock);
 
     WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
     attributes.ParentObject = deviceContext->Device;
@@ -401,6 +402,10 @@ StreamObject::GetStartFrame(
     {
     case IsoDirection::In: {
         startFrame = m_inputNextIsoFrame + m_inputIsoFrameDelay;
+        if (m_inputFirstIsoFrame == 0)
+        {
+            m_inputFirstIsoFrame = startFrame;
+        }
         // m_inputNextIsoFrame = startFrame + m_audioIsochronousEngine->GetAudioStreamPropertySet().ClassicFramesPerIrp;
         m_inputNextIsoFrame = startFrame + ((numPackets << (m_audioIsochronousEngine->GetInputInterfaceAndPipe().PipeInfo.Interval - 1)) / m_deviceContext->FramesPerMs);
         m_inputIsoFrameDelay = 0;
@@ -408,6 +413,10 @@ StreamObject::GetStartFrame(
     break;
     case IsoDirection::Out: {
         startFrame = m_outputNextIsoFrame + m_outputIsoFrameDelay;
+        if (m_outputFirstIsoFrame == 0)
+        {
+            m_outputFirstIsoFrame = startFrame;
+        }
         // m_outputNextIsoFrame = startFrame + m_audioIsochronousEngine->GetAudioStreamPropertySet().ClassicFramesPerIrp;
         m_outputNextIsoFrame = startFrame + ((numPackets << (m_audioIsochronousEngine->GetOutputInterfaceAndPipe().PipeInfo.Interval - 1)) / m_deviceContext->FramesPerMs);
         m_outputIsoFrameDelay = 0;
@@ -511,6 +520,17 @@ void StreamObject::CompleteRequest(
         streamObject->InDpcStats[streamObject->NumInDpcStats].PerformanceCounterIn.QuadPart = currentPc.QuadPart * 1000000ULL / performanceFreq.QuadPart;
     }
 #endif
+
+    if ((direction == IsoDirection::In) && (m_busClockUs != MAXLONGLONG))
+    {
+        const ULONG packetsPerMs = m_deviceContext->FramesPerMs >> (m_audioIsochronousEngine->GetInputInterfaceAndPipe().PipeInfo.Interval - 1);
+        LONGLONG    completedPacket = 0LL;
+
+        // The packets of this transfer have not been counted yet.
+        GetCompletedPacket(true, completedPacket);
+        completedPacket += (LONGLONG)m_audioIsochronousEngine->GetAudioStreamPropertySet().ClassicFramesPerIrp * packetsPerMs;
+        RecordTiming(m_timingStatistics.InputCompletion, 0LL - GetTimeUntilBusUs(m_inputFirstIsoFrame, completedPacket, packetsPerMs, currentTimeUs));
+    }
 
     if (isoRequestCompletionTime.LastTimeUs == 0ULL)
     {
@@ -1696,6 +1716,91 @@ void StreamObject::MixingEngineThreadFunction(
 
 _Use_decl_annotations_
 PAGED_CODE_SEG
+void StreamObject::UpdateBusClock(
+    ULONG busFrame
+)
+{
+    ULONGLONG currentTimePC = 0ULL;
+
+    PAGED_CODE();
+
+    if (busFrame == 0)
+    {
+        return;
+    }
+
+    // The time is taken after the frame number was read, so a delay can only make the result too large.
+    const ULONGLONG currentTimeUs = USBAudioAcxDriverStreamGetCurrentTimeUs(m_deviceContext, &currentTimePC);
+    const LONGLONG  busClockUs = (LONGLONG)currentTimeUs - ((LONGLONG)busFrame * 1000LL);
+
+    if ((currentTimeUs - m_busClockPeriodStartUs) >= c_busClockPeriodUs)
+    {
+        m_busClockPreviousUs = m_busClockCurrentUs;
+        m_busClockCurrentUs = busClockUs;
+        m_busClockPeriodStartUs = currentTimeUs;
+    }
+    else
+    {
+        m_busClockCurrentUs = min(m_busClockCurrentUs, busClockUs);
+    }
+    InterlockedExchange64(&m_busClockUs, min(m_busClockCurrentUs, m_busClockPreviousUs));
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+LONGLONG StreamObject::GetTimeUntilBusUs(
+    ULONG     firstFrame,
+    LONGLONG  packet,
+    ULONG     packetsPerMs,
+    ULONGLONG currentTimeUs
+) const
+{
+    return m_busClockUs + ((LONGLONG)firstFrame * 1000LL) + ((packet * 1000LL) / packetsPerMs) - (LONGLONG)currentTimeUs;
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+void StreamObject::RecordTiming(
+    UAC_TIMING_DISTRIBUTION & distribution,
+    LONGLONG                  timeUs
+)
+{
+    const LONG time = (LONG)max((LONGLONG)MINLONG, min((LONGLONG)MAXLONG, timeUs));
+    const ULONG bucket = (time < 0) ? 0 : min((ULONG)time / UAC_TIMING_BUCKET_US, UAC_TIMING_BUCKETS - 1);
+    KIRQL      oldIrql;
+
+    KeAcquireSpinLock(&m_timingSpinLock, &oldIrql);
+    if (distribution.Count == 0)
+    {
+        distribution.MinimumUs = time;
+        distribution.MaximumUs = time;
+    }
+    else
+    {
+        distribution.MinimumUs = min(distribution.MinimumUs, time);
+        distribution.MaximumUs = max(distribution.MaximumUs, time);
+    }
+    distribution.Count++;
+    distribution.Buckets[bucket]++;
+    KeReleaseSpinLock(&m_timingSpinLock, oldIrql);
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+void StreamObject::TakeTimingStatistics(
+    UAC_TIMING_STATISTICS & timingStatistics
+)
+{
+    KIRQL oldIrql;
+
+    KeAcquireSpinLock(&m_timingSpinLock, &oldIrql);
+    timingStatistics = m_timingStatistics;
+    RtlZeroMemory(&m_timingStatistics, sizeof(m_timingStatistics));
+    KeReleaseSpinLock(&m_timingSpinLock, oldIrql);
+}
+
+_Use_decl_annotations_
+PAGED_CODE_SEG
 void StreamObject::MixingEngineThreadMain(
     PDEVICE_CONTEXT deviceContext
 )
@@ -1832,6 +1937,11 @@ void StreamObject::MixingEngineThreadMain(
         // Use WdfUsbTargetDeviceRetrieveCurrentFrameNumber() instead of USB_BUS_INTERFACE_USBDI_V1::QueryBusTime().
         // Use USB bus time for control
         ULONG usbBusTimeCurrent = GetCurrentFrame(deviceContext);
+        UpdateBusClock(usbBusTimeCurrent);
+        if (!IsFirstWakeUp())
+        {
+            RecordTiming(m_timingStatistics.WakeInterval, pcDiffUs);
+        }
 
         // Guess USB bus time so that you can respond even if the obtained USB bus time is an abnormal value.
         ULONG usbBusTimeDiff = EstimateUSBBusTime(usbBusTimeCurrent, pcDiffUs);
@@ -1866,6 +1976,10 @@ void StreamObject::MixingEngineThreadMain(
                     outputReadyInThisPeriod = true;
                     prevClientProcessingTimeUs = curClientProcessingTimeUs;
                     curClientProcessingTimeUs = m_asioElapsedTimeUs;
+                    if (asioNotifyCount > 0)
+                    {
+                        RecordTiming(m_timingStatistics.ClientResponse, curClientProcessingTimeUs);
+                    }
                     LONG thresholdUs = (LONG)((m_audioIsochronousEngine->GetAsioBufferObject()->GetBufferPeriod()) * 1000000 / m_audioIsochronousEngine->GetAudioStreamPropertySet().AudioProperty.SampleRate) + 1500;
                     if (curClientProcessingTimeUs > thresholdUs)
                     {
@@ -1892,6 +2006,8 @@ void StreamObject::MixingEngineThreadMain(
         ULONG            outBuffersCount = 0;
         PacketLoopReason inLoopExitReason = PacketLoopReason::ContinueLoop;
         PacketLoopReason outLoopExitReason = PacketLoopReason::ContinueLoop;
+        const LONGLONG   firstOutputPacket = m_outputProcessedPacket - ((outRemainder.Buffer != nullptr) ? 1 : 0);
+        const bool       isOutputMarginValid = safetyOffsetApplied && (streamStatus == c_ioSteady);
 
         if (isProcessIo)
         {
@@ -2236,6 +2352,10 @@ void StreamObject::MixingEngineThreadMain(
                 }
             }
         }
+        if (hasOutputIsochronousInterface && isOutputMarginValid && (outBuffersCount != 0) && (m_busClockUs != MAXLONGLONG))
+        {
+            RecordTiming(m_timingStatistics.OutputMargin, GetTimeUntilBusUs(m_outputFirstIsoFrame, firstOutputPacket, outputPacketsPerMs, USBAudioAcxDriverStreamGetCurrentTimeUs(deviceContext, &currentTimePC)));
+        }
         if ((m_audioIsochronousEngine->GetAsioBufferObject() != nullptr) && m_audioIsochronousEngine->GetAsioBufferObject()->IsRecBufferReady())
         {
             if (m_audioIsochronousEngine->GetAsioBufferObject()->EvaluatePositionAndNotifyIfNeeded(currentTimePCUs, lastAsioNotifyPCUs, asioNotifyCount, prevAsioMeasuredPeriodUs, curClientProcessingTimeUs, curAsioMeasuredPeriodUs, hasInputIsochronousInterface, hasOutputIsochronousInterface))
@@ -2257,6 +2377,7 @@ void StreamObject::MixingEngineThreadMain(
             }
         }
         // LastBusTime = usbBusTimeCurrent;
+        RecordTiming(m_timingStatistics.ProcessingTime, USBAudioAcxDriverStreamGetCurrentTimeUs(deviceContext, &currentTimePC) - currentTimePCUs);
     }
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit");
     return;
