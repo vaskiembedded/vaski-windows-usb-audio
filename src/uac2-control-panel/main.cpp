@@ -61,6 +61,16 @@ namespace
 constexpr wchar_t  c_ServiceName[] = L"VaskiUSBAudio";
 constexpr UINT_PTR c_StatusTimer = 1;
 constexpr UINT     c_StatusTimerMs = 1000;
+constexpr UINT_PTR c_ApplyTimer = 2;
+constexpr UINT     c_ApplyTimerMs = 400; // The arrow keys and the mouse wheel go through all values of a closed list
+constexpr UINT     c_ApplyMessage = WM_APP;
+
+// The settings that the user changed and that aren't applied yet
+constexpr ULONG c_DeviceChanged = 1;
+constexpr ULONG c_SampleRateChanged = 2;
+constexpr ULONG c_BufferSizeChanged = 4;
+constexpr ULONG c_SafeModeChanged = 8;
+constexpr ULONG c_OutputChanged = 16;
 
 // The bit order is the one of UAC_AUDIO_PROPERTY::SupportedSampleRate.
 constexpr ULONG c_SampleRates[] = {11025, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000};
@@ -116,12 +126,13 @@ struct DeviceState
 std::vector<Device>   g_devices;        // The connected devices, in the order of the list in the dialog
 std::wstring          g_devicePath;     // The one that is shown, empty if there is none
 std::wstring          g_savedAsioPath;  // The one that was chosen for ASIO, which may not be connected
-bool                  g_isPicked = false; // The user picked another device in the list, and hasn't applied that yet
+ULONG                 g_changed = 0;   // Bits of the settings above
 std::vector<Endpoint> g_endpoints;  // The Windows inputs and outputs of that device
 DeviceState           g_state{};    // As last shown in the dialog
 std::wstring          g_defaultOutputId;
 bool                  g_isAvailable = false; // The device answered when the dialog was last filled
 bool                  g_isBusy = false;      // Windows can deliver other messages while a call to its audio service runs
+bool                  g_isClosing = false;   // The user closed the dialog while it was busy
 
 //
 // Driver
@@ -496,7 +507,7 @@ bool ShowStatus(HWND dialog)
         }
         if (g_devices.size() > 1)
         {
-            text += (g_devicePath == AsioDevicePath()) ? L" Music programs use this device." : L" Music programs use another device. Press Apply to let them use this one.";
+            text += L" Music programs use this device.";
         }
     }
 
@@ -510,6 +521,12 @@ bool ShowStatus(HWND dialog)
     return isAnswering;
 }
 
+LPARAM DeviceIndex(const std::wstring & path)
+{
+    const auto device = std::find_if(g_devices.begin(), g_devices.end(), [&](const Device & other) { return other.path == path; });
+    return (device == g_devices.end()) ? -1 : (device - g_devices.begin());
+}
+
 void ShowDevices(HWND dialog)
 {
     const HWND list = GetDlgItem(dialog, IDC_DEVICE);
@@ -520,7 +537,7 @@ void ShowDevices(HWND dialog)
     }
 }
 
-// Fills the dialog for the device that the user picked, if it is still there, or else for the one that ASIO uses.
+// Fills the dialog for the device that ASIO uses.
 void Load(HWND dialog)
 {
     const HWND rates = GetDlgItem(dialog, IDC_SAMPLE_RATE);
@@ -536,13 +553,8 @@ void Load(HWND dialog)
     const std::wstring        pathBefore = g_devicePath;
 
     ReadSavedAsioPath();
-    g_isPicked = g_isPicked && std::any_of(g_devices.begin(), g_devices.end(), [](const Device & device) { return device.path == g_devicePath; });
-    if (!g_isPicked)
-    {
-        g_devicePath = AsioDevicePath();
-    }
-    // Not while the user goes through the list, if nothing changed.
-    if ((g_devices != before) || (g_devicePath != pathBefore))
+    g_devicePath = AsioDevicePath();
+    if ((g_devices != before) || (g_devicePath != pathBefore) || (SelectedData(dialog, IDC_DEVICE, -1) != DeviceIndex(g_devicePath)))
     {
         ShowDevices(dialog);
     }
@@ -595,29 +607,24 @@ void Load(HWND dialog)
     {
         SendMessageW(dialog, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(GetDlgItem(dialog, IDCANCEL)), TRUE);
     }
-    for (int control : {IDC_DEVICE, IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_SAFE_MODE, IDC_OUTPUT, IDOK, IDC_APPLY})
+    for (int control : {IDC_DEVICE, IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_SAFE_MODE, IDC_OUTPUT})
     {
         EnableWindow(GetDlgItem(dialog, control), available);
     }
     ShowStatus(dialog);
 }
 
-bool Apply(HWND dialog)
+// Applies the given settings from the dialog and returns the problems as text for the user.
+std::wstring ApplySettings(HWND dialog, ULONG changed)
 {
-    const ULONG   sampleRate = static_cast<ULONG>(SelectedData(dialog, IDC_SAMPLE_RATE, 0));
-    const ULONG   bufferSize = static_cast<ULONG>(SelectedData(dialog, IDC_BUFFER_SIZE, 0));
-    const LPARAM  output = SelectedData(dialog, IDC_OUTPUT, -1);
-    const HCURSOR previousCursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
-    std::wstring  problems;
+    const LPARAM device = SelectedData(dialog, IDC_DEVICE, -1);
+    const LPARAM output = SelectedData(dialog, IDC_OUTPUT, -1);
+    std::wstring problems;
 
-    if (g_isPicked && (g_devicePath != g_savedAsioPath) && !SaveAsioDevice(g_devicePath))
+    if ((changed & c_SampleRateChanged) != 0)
     {
-        problems += L"The device for music programs couldn't be changed.\n";
-    }
-
-    if (sampleRate != 0)
-    {
-        ULONG value = sampleRate;
+        const ULONG sampleRate = static_cast<ULONG>(SelectedData(dialog, IDC_SAMPLE_RATE, 0));
+        ULONG       value = sampleRate;
         if ((sampleRate != g_state.sharing.DefaultSampleRate) &&
             (DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetDefaultSampleRate, true, &value, sizeof(value)) != ERROR_SUCCESS))
         {
@@ -630,10 +637,10 @@ bool Apply(HWND dialog)
         }
     }
 
-    if ((bufferSize != 0) && (bufferSize != g_state.bufferSize))
+    if ((changed & c_BufferSizeChanged) != 0)
     {
-        ULONG       value = bufferSize;
-        const DWORD error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetBufferPeriod, true, &value, sizeof(value));
+        ULONG       value = static_cast<ULONG>(SelectedData(dialog, IDC_BUFFER_SIZE, 0));
+        const DWORD error = (value == g_state.bufferSize) ? ERROR_SUCCESS : DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetBufferPeriod, true, &value, sizeof(value));
         if (error == ERROR_BUSY)
         {
             problems += L"The buffer size can't be changed while a program uses the device in exclusive mode.\n";
@@ -644,11 +651,10 @@ bool Apply(HWND dialog)
         }
     }
 
-    const ULONG safeMode = (IsDlgButtonChecked(dialog, IDC_SAFE_MODE) == BST_CHECKED) ? 1 : 0;
-    if (safeMode != g_state.safeMode)
+    if ((changed & c_SafeModeChanged) != 0)
     {
-        ULONG       value = safeMode;
-        const DWORD error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetSafeMode, true, &value, sizeof(value));
+        ULONG       value = (IsDlgButtonChecked(dialog, IDC_SAFE_MODE) == BST_CHECKED) ? 1 : 0;
+        const DWORD error = (value == g_state.safeMode) ? ERROR_SUCCESS : DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetSafeMode, true, &value, sizeof(value));
         if (error == ERROR_BUSY)
         {
             problems += L"Safe Mode can't be changed while a program uses the device in exclusive mode.\n";
@@ -659,13 +665,59 @@ bool Apply(HWND dialog)
         }
     }
 
-    if ((output >= 0) && (static_cast<size_t>(output) < g_endpoints.size()) && (g_endpoints[output].id != g_defaultOutputId) && FAILED(SetDefaultOutput(g_endpoints[output].id)))
+    if (((changed & c_OutputChanged) != 0) && (output >= 0) && (static_cast<size_t>(output) < g_endpoints.size()) && (g_endpoints[output].id != g_defaultOutputId) &&
+        FAILED(SetDefaultOutput(g_endpoints[output].id)))
     {
         problems += L"The output for Windows sound couldn't be changed.\n";
     }
 
-    g_isPicked = false;
+    // Last, because the other settings in the dialog are those of the device that was shown until now.
+    if (((changed & c_DeviceChanged) != 0) && (device >= 0) && (static_cast<size_t>(device) < g_devices.size()) && (g_devices[device].path != g_devicePath) &&
+        !SaveAsioDevice(g_devices[device].path))
+    {
+        problems += L"The device for music programs couldn't be changed.\n";
+    }
+    return problems;
+}
+
+bool IsListOpen(HWND dialog)
+{
+    for (int control : {IDC_DEVICE, IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_OUTPUT})
+    {
+        if (ComboBox_GetDroppedState(GetDlgItem(dialog, control)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Applies what the user changed and then shows the settings that the device really has. Returns false after a problem.
+bool ApplyChanges(HWND dialog)
+{
+    const HCURSOR previousCursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    std::wstring  problems;
+
+    KillTimer(dialog, c_ApplyTimer);
+    g_isBusy = true;
+    // The user can change something else while Windows is working.
+    while (g_changed != 0)
+    {
+        const ULONG changed = std::exchange(g_changed, 0);
+        if (ReadState(g_state) != ERROR_SUCCESS)
+        {
+            problems = L"The device doesn't answer, so the change wasn't applied.\n";
+            break;
+        }
+        problems += ApplySettings(dialog, changed);
+        if ((changed & c_DeviceChanged) != 0)
+        {
+            break; // The dialog still shows the settings of the other device.
+        }
+    }
+    g_changed = 0;
     Load(dialog);
+    g_isBusy = false;
     SetCursor(previousCursor);
 
     if (!problems.empty())
@@ -673,6 +725,25 @@ bool Apply(HWND dialog)
         MessageBoxW(dialog, problems.c_str(), L"USB Audio Settings", MB_OK | MB_ICONWARNING);
     }
     return problems.empty();
+}
+
+void OnListNotification(HWND dialog, UINT notification, ULONG setting)
+{
+    switch (notification)
+    {
+    case CBN_SELCHANGE:
+    case CBN_SELENDOK: // Also when the user picked the value that was already shown
+        g_changed |= setting;
+        SetTimer(dialog, c_ApplyTimer, c_ApplyTimerMs, nullptr);
+        break;
+    case CBN_SELENDCANCEL:
+        g_changed &= ~setting;
+        break;
+    case CBN_CLOSEUP:
+        // Posted, because the list can still send its new selection after this.
+        PostMessageW(dialog, c_ApplyMessage, 0, 0);
+        break;
+    }
 }
 
 INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
@@ -685,12 +756,18 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
         return TRUE;
 
     case WM_TIMER:
-        if (g_isBusy)
+        // An open list is left alone. Its notifications follow when it closes.
+        if (g_isBusy || IsListOpen(dialog))
         {
             return TRUE;
         }
+        if (wParam == c_ApplyTimer)
+        {
+            KillTimer(dialog, c_ApplyTimer);
+            SendMessageW(dialog, c_ApplyMessage, 0, 0);
+        }
         // Look again if the device was away, or if any device came or went. It can come back at another USB port, with another path.
-        if (!g_isAvailable || !ShowStatus(dialog) || (FindDevices() != g_devices))
+        else if ((g_changed == 0) && (!g_isAvailable || !ShowStatus(dialog) || (FindDevices() != g_devices)))
         {
             g_isBusy = true;
             Load(dialog);
@@ -698,42 +775,49 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
         }
         return TRUE;
 
+    case c_ApplyMessage:
+        if (!g_isBusy && !IsListOpen(dialog))
+        {
+            ApplyChanges(dialog);
+            if (g_isClosing)
+            {
+                EndDialog(dialog, IDCANCEL);
+            }
+        }
+        return TRUE;
+
     case WM_COMMAND:
         switch (LOWORD(wParam))
         {
-        case IDC_APPLY:
-        case IDOK:
-            if (!g_isBusy)
-            {
-                g_isBusy = true;
-                const bool applied = Apply(dialog);
-                g_isBusy = false;
-                if (applied && (LOWORD(wParam) == IDOK))
-                {
-                    EndDialog(dialog, IDOK);
-                }
-            }
-            return TRUE;
         case IDC_DEVICE:
-            if (HIWORD(wParam) == CBN_SELCHANGE)
+            OnListNotification(dialog, HIWORD(wParam), c_DeviceChanged);
+            return TRUE;
+        case IDC_SAMPLE_RATE:
+            OnListNotification(dialog, HIWORD(wParam), c_SampleRateChanged);
+            return TRUE;
+        case IDC_BUFFER_SIZE:
+            OnListNotification(dialog, HIWORD(wParam), c_BufferSizeChanged);
+            return TRUE;
+        case IDC_OUTPUT:
+            OnListNotification(dialog, HIWORD(wParam), c_OutputChanged);
+            return TRUE;
+        case IDC_SAFE_MODE:
+            if (HIWORD(wParam) == BN_CLICKED)
             {
-                const LPARAM index = SelectedData(dialog, IDC_DEVICE, -1);
-                if (!g_isBusy && (index >= 0) && (static_cast<size_t>(index) < g_devices.size()) && (g_devices[index].path != g_devicePath))
-                {
-                    g_isBusy = true;
-                    g_isPicked = true;
-                    g_devicePath = g_devices[index].path;
-                    Load(dialog);
-                    g_isBusy = false;
-                }
-                else if (g_isBusy)
-                {
-                    ShowDevices(dialog);
-                }
+                g_changed |= c_SafeModeChanged;
+                PostMessageW(dialog, c_ApplyMessage, 0, 0);
             }
             return TRUE;
         case IDCANCEL:
-            EndDialog(dialog, IDCANCEL);
+            if (g_isBusy)
+            {
+                g_isClosing = true;
+            }
+            // A change that still waits for its timer. After a problem the dialog stays open, with the settings that the device has.
+            else if ((g_changed == 0) || ApplyChanges(dialog))
+            {
+                EndDialog(dialog, IDCANCEL);
+            }
             return TRUE;
         }
         break;
