@@ -2012,8 +2012,17 @@ unsigned int __stdcall CUSBAsio::WorkerThread(void * param)
     if (self->m_threadPriority != -2)
     {
         HANDLE hTask = AvSetMmThreadCharacteristics(TEXT("Pro Audio"), &taskIndex);
-        AvSetMmThreadPriority(hTask, (AVRT_PRIORITY)self->m_threadPriority);
-        info_print_(_T("call AvSetMmThreadPriority %d.\n"), self->m_threadPriority);
+        if (hTask != nullptr)
+        {
+            AvSetMmThreadPriority(hTask, (AVRT_PRIORITY)self->m_threadPriority);
+            info_print_(_T("call AvSetMmThreadPriority %d.\n"), self->m_threadPriority);
+        }
+        else
+        {
+            // Without the multimedia scheduler, this thread would run at normal priority.
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            info_print_(_T("AvSetMmThreadCharacteristics failed %u, call SetThreadPriority %d.\n"), GetLastError(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
     }
 
     self->BufferSwitch();
