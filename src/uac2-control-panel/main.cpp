@@ -103,6 +103,8 @@ std::wstring          g_devicePath; // Interface path of the driver, empty if th
 std::vector<Endpoint> g_endpoints;  // The Windows inputs and outputs of that device
 DeviceState           g_state{};    // As last shown in the dialog
 std::wstring          g_defaultOutputId;
+bool                  g_isAvailable = false; // The device answered when the dialog was last filled
+bool                  g_isBusy = false;      // Windows can deliver other messages while a call to its audio service runs
 
 //
 // Driver
@@ -391,7 +393,7 @@ LPARAM SelectedData(HWND dialog, int control, LPARAM none)
 
 std::wstring ProgramName(ULONG processId)
 {
-    std::wstring name = L"another program";
+    std::wstring name = L"Another program";
     HANDLE       process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
     if (process != nullptr)
     {
@@ -406,8 +408,10 @@ std::wstring ProgramName(ULONG processId)
     return name;
 }
 
-void ShowStatus(HWND dialog)
+// Returns false if the device doesn't answer.
+bool ShowStatus(HWND dialog)
 {
+    bool              isAnswering = false;
     std::wstring      text;
     UAC_SHARING_STATE sharing{};
 
@@ -421,6 +425,7 @@ void ShowStatus(HWND dialog)
     }
     else
     {
+        isAnswering = true;
         text = L"Running at " + std::to_wstring(sharing.CurrentSampleRate) + L" Hz. ";
         if (sharing.Owner == UACDeviceOwner::None)
         {
@@ -439,6 +444,7 @@ void ShowStatus(HWND dialog)
     {
         SetDlgItemTextW(dialog, IDC_STATUS, text.c_str());
     }
+    return isAnswering;
 }
 
 void Load(HWND dialog)
@@ -457,6 +463,7 @@ void Load(HWND dialog)
     g_endpoints.clear();
 
     const bool available = !g_devicePath.empty() && (ReadState(g_state) == ERROR_SUCCESS);
+    g_isAvailable = available;
     if (available)
     {
         for (size_t bit = 0; bit < ARRAYSIZE(c_SampleRates); ++bit)
@@ -495,6 +502,11 @@ void Load(HWND dialog)
 
     CheckDlgButton(dialog, IDC_SAFE_MODE, (g_state.safeMode != 0) ? BST_CHECKED : BST_UNCHECKED);
 
+    // The keyboard stops working in a dialog when the control that has the focus is disabled.
+    if (!available && (GetFocus() != nullptr) && IsChild(dialog, GetFocus()))
+    {
+        SendMessageW(dialog, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(GetDlgItem(dialog, IDCANCEL)), TRUE);
+    }
     for (int control : {IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_SAFE_MODE, IDC_OUTPUT, IDOK, IDC_APPLY})
     {
         EnableWindow(GetDlgItem(dialog, control), available);
@@ -579,14 +591,16 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
         return TRUE;
 
     case WM_TIMER:
-        if (g_devicePath.empty())
+        if (g_isBusy)
         {
-            // Look again, in case the mixer was just plugged in.
-            Load(dialog);
+            return TRUE;
         }
-        else
+        // Look again if the mixer was away, or has just gone. It can come back at another USB port, with another path.
+        if (!g_isAvailable || !ShowStatus(dialog))
         {
-            ShowStatus(dialog);
+            g_isBusy = true;
+            Load(dialog);
+            g_isBusy = false;
         }
         return TRUE;
 
@@ -594,12 +608,16 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
         switch (LOWORD(wParam))
         {
         case IDC_APPLY:
-            Apply(dialog);
-            return TRUE;
         case IDOK:
-            if (Apply(dialog))
+            if (!g_isBusy)
             {
-                EndDialog(dialog, IDOK);
+                g_isBusy = true;
+                const bool applied = Apply(dialog);
+                g_isBusy = false;
+                if (applied && (LOWORD(wParam) == IDOK))
+                {
+                    EndDialog(dialog, IDOK);
+                }
             }
             return TRUE;
         case IDCANCEL:
