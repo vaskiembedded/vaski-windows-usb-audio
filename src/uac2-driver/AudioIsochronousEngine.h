@@ -637,6 +637,12 @@ class AudioIsochronousEngine
 
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
+    _Success_(NT_SUCCESS(return))
+    NTSTATUS
+    CloseStreamingInterfaces();
+
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
     void
     GetSharingState(
         _Out_ UAC_SHARING_STATE & sharingState
@@ -1159,6 +1165,8 @@ class AudioIsochronousEngine
     HANDLE                         m_exclusiveProcessId{nullptr};
     ULONG                          m_exclusiveInputStreams{0};
     ULONG                          m_exclusiveOutputStreams{0};
+    bool                           m_exclusiveInputFormatSet{false}; // One of the owner's streams has set the format
+    bool                           m_exclusiveOutputFormatSet{false};
     ULONG                          m_defaultSampleRate{UAC_DEFAULT_SAMPLE_RATE};
     DEVICE_FORMAT                  m_ordinaryFormat{}; // Valid while the device has an owner
     WDFFILEOBJECT                  m_resetRequestOwner{};

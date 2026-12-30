@@ -424,6 +424,14 @@ AudioIsochronousEngine::ActivateAudioInterface(
     }
 
     {
+        // A device whose streaming interfaces are open while its rate changes may keep streaming at the previous
+        // rate for a while. Opening them after the change avoids that.
+        if ((previousSampleRate != 0) && (previousSampleRate != desiredSampleRate))
+        {
+            status = CloseStreamingInterfaces();
+            RETURN_NTSTATUS_IF_FAILED_MSG(status, "CloseStreamingInterfaces failed");
+        }
+
         status = m_usbAudioStreamInterfaceGroup->ActivateAudioInterface(m_audioStreamPropertySet, desiredSampleRate, desiredFormatType, desiredFormat, desiredBytesPerSampleIn, desiredValidBitsPerSampleIn, desiredBytesPerSampleOut, desiredValidBitsPerSampleOut, forceSetSampleRate);
         RETURN_NTSTATUS_IF_FAILED_MSG(status, "ActivateAudioInterface failed");
 
@@ -824,6 +832,25 @@ AudioIsochronousEngine::SelectAlternateInterface(
 SelectAlternateInterface_Exit:
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
     return status;
+}
+
+PAGED_CODE_SEG
+_Use_decl_annotations_
+NTSTATUS
+AudioIsochronousEngine::CloseStreamingInterfaces()
+{
+    PAGED_CODE();
+
+    if ((m_audioStreamPropertySet.OutputProperty.InterfaceNumber != 0) && (m_outputInterfaceAndPipe.SelectedAlternateSetting != 0))
+    {
+        RETURN_NTSTATUS_IF_FAILED(SelectAlternateInterface(IsoDirection::Out, m_audioStreamPropertySet.OutputProperty.InterfaceNumber, 0));
+    }
+    if ((m_audioStreamPropertySet.InputProperty.InterfaceNumber != 0) && (m_inputInterfaceAndPipe.SelectedAlternateSetting != 0))
+    {
+        RETURN_NTSTATUS_IF_FAILED(SelectAlternateInterface(IsoDirection::In, m_audioStreamPropertySet.InputProperty.InterfaceNumber, 0));
+    }
+
+    return STATUS_SUCCESS;
 }
 
 PAGED_CODE_SEG
@@ -3470,10 +3497,11 @@ AudioIsochronousEngine::StreamSetDataFormat(
 
         if (!isMatched && (exclusiveProcessId != nullptr))
         {
-            // The owner's streams share one clock and one format per direction, so its first stream decides.
-            const ULONG sameDirection = isInput ? m_exclusiveInputStreams : m_exclusiveOutputStreams;
+            // The owner's streams share one clock and one format per direction, so the first stream to set them decides.
+            // The owner may have opened more streams by then, which haven't set a format yet.
+            const bool isDirectionSet = isInput ? m_exclusiveInputFormatSet : m_exclusiveOutputFormatSet;
             const bool  isRateChange = (AcxDataFormatGetSampleRate(dataFormat) != m_audioStreamPropertySet.AudioProperty.SampleRate);
-            if ((sameDirection > 1) || (isRateChange && ((m_exclusiveInputStreams + m_exclusiveOutputStreams) > 1)))
+            if (isDirectionSet || (isRateChange && (m_exclusiveInputFormatSet || m_exclusiveOutputFormatSet)))
             {
                 status = STATUS_NOT_SUPPORTED;
             }
@@ -3583,6 +3611,10 @@ AudioIsochronousEngine::StreamSetDataFormat(
         }
     }
 Exit_BeforeWaitLockRelease:
+    if (NT_SUCCESS(status) && (exclusiveProcessId != nullptr))
+    {
+        (isInput ? m_exclusiveInputFormatSet : m_exclusiveOutputFormatSet) = true;
+    }
     ReleaseStreamWaitLock();
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit %!STATUS!", status);
@@ -4042,6 +4074,8 @@ void AudioIsochronousEngine::StreamReleaseAccess(
     AcquireStreamWaitLock();
 
     isInput ? m_exclusiveInputStreams-- : m_exclusiveOutputStreams--;
+    m_exclusiveInputFormatSet = m_exclusiveInputFormatSet && (m_exclusiveInputStreams != 0);
+    m_exclusiveOutputFormatSet = m_exclusiveOutputFormatSet && (m_exclusiveOutputStreams != 0);
     if ((m_exclusiveInputStreams == 0) && (m_exclusiveOutputStreams == 0))
     {
         m_exclusiveProcessId = nullptr;
