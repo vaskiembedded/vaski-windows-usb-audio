@@ -5454,6 +5454,13 @@ NTSTATUS AudioIsochronousEngine::SetAsioDevice(
 
     status = SaveAsioDeviceToRegistry(asioDeviceString);
 
+    // The settings program sends the choice through the devices that ASIO doesn't use any more. An application that still uses
+    // this one opens the ASIO driver again when it is asked to reset, and then gets the other device.
+    if (NT_SUCCESS(status) && (m_asioOwner != nullptr) && (m_asioBufferObject != nullptr))
+    {
+        m_asioBufferObject->SetRecDeviceStatus(DeviceStatuses::ResetRequired);
+    }
+
     ReleaseStreamWaitLock();
 
     return status;

@@ -31,137 +31,83 @@ Environment:
 #include <setupapi.h>
 #include "USBDevice.h"
 #include "print_.h"
+#include "AsioDeviceChoice.h"
 #include <shlwapi.h>
+#include <wil/resource.h>
 
-static HANDLE OpenUsbDeviceCore(
-    _In_ const LPGUID      classGuid,
-    _In_ const TCHAR *     targetServiceName,
-    _In_ const TCHAR *     referenceString,
-    _In_opt_ const TCHAR * desiredPath
+// Returns the path that the settings program saved, or an empty one. Every device returns the same.
+static std::wstring GetSavedAsioDevice(_In_ HANDLE deviceHandle)
+{
+    std::wstring path(c_MaxAsioDevicePath + 1, L'\0');
+    KSPROPERTY   privateProperty{};
+    ULONG        bytesReturned = 0;
+
+    privateProperty.Set = KSPROPSETID_LowLatencyAudio;
+    privateProperty.Flags = KSPROPERTY_TYPE_GET;
+    privateProperty.Id = toInt(KsPropertyUACLowLatencyAudio::GetAsioDevice);
+
+    if (!DeviceIoControl(deviceHandle, IOCTL_KS_PROPERTY, &privateProperty, sizeof(KSPROPERTY), path.data(), static_cast<ULONG>(path.size() * sizeof(WCHAR)), &bytesReturned, nullptr))
+    {
+        return std::wstring();
+    }
+    path.resize(wcsnlen(path.c_str(), path.size()));
+    return path;
+}
+
+_Use_decl_annotations_
+HANDLE OpenAsioDevice(
+    const WCHAR * serviceName,
+    const WCHAR * referenceString
 )
 {
-    BOOL result = FALSE;
+    std::vector<std::wstring>      paths;
+    std::vector<wil::unique_hfile> handles;
 
-    HDEVINFO deviceInfo = SetupDiGetClassDevs(classGuid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-
+    const HDEVINFO deviceInfo = SetupDiGetClassDevsW(&KSCATEGORY_AUDIO, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (deviceInfo == INVALID_HANDLE_VALUE)
     {
         return INVALID_HANDLE_VALUE;
     }
+    const auto destroyDeviceInfo = wil::scope_exit([&]() { SetupDiDestroyDeviceInfoList(deviceInfo); });
 
-    for (DWORD index = 0;; index++)
+    SP_DEVICE_INTERFACE_DATA interfaceData{sizeof(interfaceData)};
+    for (DWORD index = 0; SetupDiEnumDeviceInterfaces(deviceInfo, nullptr, &KSCATEGORY_AUDIO, index, &interfaceData); ++index)
     {
-        SP_DEVICE_INTERFACE_DATA deviceInterfaceData;
-        deviceInterfaceData.cbSize = sizeof(SP_DEVICE_INTERFACE_DATA);
-
-        result = SetupDiEnumDeviceInterfaces(deviceInfo, nullptr, classGuid, index, &deviceInterfaceData);
-
-        if (!result)
+        DWORD size = 0;
+        SetupDiGetDeviceInterfaceDetailW(deviceInfo, &interfaceData, nullptr, 0, &size, nullptr);
+        if (size < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W))
         {
-            if (ERROR_NO_MORE_ITEMS != GetLastError())
-            {
-                goto OpenUsbDeviceCore_Error;
-            }
-            else
-            {
-                break;
-            }
+            // An interface that goes away meanwhile must not hide the others.
+            continue;
         }
 
-        BOOL            success = TRUE;
-        DWORD           deviceInterfaceDetailDataSize = 0;
-        TCHAR           serviceName[128];
-        SP_DEVINFO_DATA deviceInfoData;
-        deviceInfoData.cbSize = sizeof(deviceInfoData);
-
-        success = SetupDiGetDeviceInterfaceDetail(deviceInfo, &deviceInterfaceData, nullptr, 0, &deviceInterfaceDetailDataSize, &deviceInfoData);
-        // An interface that goes away meanwhile must not hide the others.
-        if (success || (GetLastError() != ERROR_INSUFFICIENT_BUFFER) || (!deviceInterfaceDetailDataSize))
+        std::vector<BYTE> buffer(size);
+        auto              detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W *>(buffer.data());
+        SP_DEVINFO_DATA   device{sizeof(device)};
+        WCHAR             service[128]{};
+        detail->cbSize = sizeof(*detail);
+        if (!SetupDiGetDeviceInterfaceDetailW(deviceInfo, &interfaceData, detail, size, nullptr, &device) ||
+            !SetupDiGetDeviceRegistryPropertyW(deviceInfo, &device, SPDRP_SERVICE, nullptr, reinterpret_cast<BYTE *>(service), sizeof(service) - sizeof(WCHAR), nullptr) ||
+            (_wcsicmp(service, serviceName) != 0) ||
+            (StrStrIW(detail->DevicePath, referenceString) == nullptr))
         {
             continue;
         }
 
-        if (SetupDiGetDeviceRegistryProperty(deviceInfo, &deviceInfoData, SPDRP_SERVICE, nullptr, (PBYTE)serviceName, sizeof(serviceName), nullptr))
+        wil::unique_hfile  handle(CreateFileW(detail->DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr));
+        UAC_AUDIO_PROPERTY audioProperty{};
+        if (handle && GetAudioProperty(handle.get(), &audioProperty) && ((audioProperty.OutputAsioChannels != 0) || (audioProperty.InputAsioChannels != 0)))
         {
-            if (_tcsicmp(serviceName, targetServiceName) == 0)
-            {
-                // Allocate the buffer for the device interface detail data.
-                PSP_DEVICE_INTERFACE_DETAIL_DATA deviceInterfaceDetailData = nullptr;
-
-                deviceInterfaceDetailData = (PSP_DEVICE_INTERFACE_DETAIL_DATA) new (std::nothrow) BYTE[deviceInterfaceDetailDataSize];
-
-                if (!deviceInterfaceDetailData)
-                {
-                    break;
-                }
-                (deviceInterfaceDetailData)->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA);
-
-                if (SetupDiGetDeviceInterfaceDetail(deviceInfo, &deviceInterfaceData, deviceInterfaceDetailData, deviceInterfaceDetailDataSize, nullptr, nullptr))
-                {
-                    info_print_(_T("compare %s, %s\n"), deviceInterfaceDetailData->DevicePath, referenceString);
-                    if (StrStrI(deviceInterfaceDetailData->DevicePath, referenceString) != nullptr)
-                    {
-                        if ((desiredPath == nullptr) || ((desiredPath != nullptr && _tcsicmp(deviceInterfaceDetailData->DevicePath, desiredPath) == 0)))
-                        {
-                            HANDLE targetHandle = CreateFile(deviceInterfaceDetailData->DevicePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-
-                            if (targetHandle != INVALID_HANDLE_VALUE)
-                            {
-                                UAC_AUDIO_PROPERTY audioProp;
-                                result = GetAudioProperty(targetHandle, &audioProp);
-                                if (result && !((audioProp.OutputAsioChannels == 0) && (audioProp.InputAsioChannels == 0)))
-                                {
-                                    info_print_(_T("successfully opened %s\n"), deviceInterfaceDetailData->DevicePath);
-                                    delete[] (BYTE *)deviceInterfaceDetailData;
-                                    deviceInterfaceDetailData = nullptr;
-                                    SetupDiDestroyDeviceInfoList(deviceInfo);
-                                    deviceInfo = INVALID_HANDLE_VALUE;
-                                    return targetHandle;
-                                }
-                                else
-                                {
-                                    CloseHandle(targetHandle);
-                                    targetHandle = INVALID_HANDLE_VALUE;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (deviceInterfaceDetailData != nullptr)
-                {
-                    delete[] (BYTE *)deviceInterfaceDetailData;
-                    deviceInterfaceDetailData = nullptr;
-                }
-            }
+            paths.push_back(detail->DevicePath);
+            handles.push_back(std::move(handle));
         }
     }
 
-OpenUsbDeviceCore_Error:
-    if (deviceInfo != INVALID_HANDLE_VALUE)
+    if (handles.empty())
     {
-        SetupDiDestroyDeviceInfoList(deviceInfo);
-        deviceInfo = INVALID_HANDLE_VALUE;
+        return INVALID_HANDLE_VALUE;
     }
-
-    return INVALID_HANDLE_VALUE;
-}
-
-_Use_decl_annotations_
-HANDLE OpenUsbDevice(
-    const LPGUID  classGuid,
-    const TCHAR * serviceName,
-    const TCHAR * referenceString,
-    const TCHAR * desiredPath
-)
-{
-    HANDLE targetHandle = OpenUsbDeviceCore(classGuid, serviceName, referenceString, desiredPath);
-
-    if ((targetHandle == INVALID_HANDLE_VALUE) && (desiredPath != nullptr))
-    {
-        // force open
-        targetHandle = OpenUsbDeviceCore(classGuid, serviceName, referenceString, nullptr);
-    }
-    return targetHandle;
+    return handles[ChooseAsioDevice(paths, GetSavedAsioDevice(handles.front().get()))].release();
 }
 
 _Use_decl_annotations_

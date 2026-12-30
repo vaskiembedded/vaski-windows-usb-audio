@@ -58,8 +58,8 @@ static constexpr double c_TwoRaisedTo32Reciprocal = 1. / c_TwoRaisedTo32;
 #endif
 #define DRIVER_NAME _T(DRIVER_NAME_8b)
 
-static const TCHAR * c_ServiceName = _T("USBAudio2-ACX");
-static const TCHAR * c_ReferenceName = _T("RenderDevice");
+static const WCHAR * c_ServiceName = L"USBAudio2-ACX";
+static const WCHAR * c_ReferenceName = L"RenderDevice";
 
 #define DSD_ZERO_BYTE 0x96
 #define DSD_ZERO_WORD 0x9696
@@ -225,9 +225,7 @@ CUSBAsio::CUSBAsio(
 
     RtlZeroMemory(&m_audioProperty, sizeof(UAC_AUDIO_PROPERTY));
 
-    GetDesiredPath();
-
-    m_usbDeviceHandle = OpenUsbDevice((const LPGUID)&KSCATEGORY_AUDIO, c_ServiceName, c_ReferenceName, m_desiredPath);
+    m_usbDeviceHandle = OpenAsioDevice(c_ServiceName, c_ReferenceName);
     if (m_usbDeviceHandle == INVALID_HANDLE_VALUE)
     {
         SetErrorMessage(IDS_ERRMSG_CONSTRUCT);
@@ -336,10 +334,6 @@ CUSBAsio::~CUSBAsio()
     if (m_clockInfo != nullptr)
     {
         delete[] ((UCHAR *)m_clockInfo);
-    }
-    if (m_desiredPath != nullptr)
-    {
-        delete[] m_desiredPath;
     }
     if (m_usbDeviceHandle != INVALID_HANDLE_VALUE)
     {
@@ -1649,72 +1643,6 @@ bool CUSBAsio::ExecuteControlPanel()
     CloseHandle(processInfo.hThread);
     CloseHandle(processInfo.hProcess);
     return true;
-}
-
-bool CUSBAsio::GetDesiredPath()
-{
-    info_print_(_T("CUSBAsio::GetDesiredPath\n"));
-
-    HANDLE targetHandle = OpenUsbDevice((const LPGUID)&KSCATEGORY_AUDIO, c_ServiceName, c_ReferenceName, nullptr);
-
-    if (targetHandle == INVALID_HANDLE_VALUE)
-    {
-        info_print_(_T("targetHandle == INVALID_HANDLE_VALUE\n"));
-        return false;
-    }
-
-    if (m_desiredPath != nullptr)
-    {
-        delete[] m_desiredPath;
-        m_desiredPath = nullptr;
-    }
-
-    WCHAR      asioDevice[MAX_PATH] = {0};
-    bool       isSuccess = false;
-    KSPROPERTY privateProperty{};
-    ULONG      bytesReturned = 0;
-
-    privateProperty.Set = KSPROPSETID_LowLatencyAudio;
-    privateProperty.Flags = KSPROPERTY_TYPE_GET;
-    privateProperty.Id = toInt(KsPropertyUACLowLatencyAudio::GetAsioDevice);
-
-    isSuccess = DeviceIoControl(targetHandle, IOCTL_KS_PROPERTY, &privateProperty, sizeof(KSPROPERTY), asioDevice, sizeof(asioDevice), &bytesReturned, nullptr);
-
-    CloseHandle(targetHandle);
-
-    info_print_(_T("isSuccess = %u\n"), isSuccess);
-
-    info_print_(_T("bytesReturned = %u\n"), bytesReturned);
-
-    info_print_(_T("asioDevice %ls\n"), asioDevice);
-
-    if (!isSuccess)
-    {
-        return isSuccess;
-    }
-
-    m_desiredPath = new (std::nothrow) TCHAR[MAX_PATH];
-
-    if (m_desiredPath == nullptr)
-    {
-        return false;
-    }
-
-    asioDevice[MAX_PATH - 1] = L'\0';
-    int result = WideCharToMultiByte(CP_ACP, 0, asioDevice, -1, m_desiredPath, MAX_PATH, NULL, NULL);
-
-    info_print_(_T("WideCharToMultiByte result = %d\n"), result);
-
-    if (result == 0)
-    {
-        delete[] m_desiredPath;
-        m_desiredPath = nullptr;
-        return false;
-    }
-
-    info_print_(_T("m_desiredPath %s\n"), m_desiredPath);
-
-    return isSuccess;
 }
 
 // Takes over a buffer size that was changed in the settings while the host had no buffers. The driver can only tell the host

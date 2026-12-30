@@ -13,8 +13,9 @@ Module Name:
 
 Abstract:
 
-    A single dialog for the settings of the USB audio device:
+    A single dialog for the settings of the USB audio devices that use this driver:
 
+    - the device that the other settings are for, and that ASIO applications use
     - the sample rate of ordinary Windows sound, which the driver restores after an exclusive mode or ASIO application
     - the buffer size of ASIO applications, which also sets how much the driver itself buffers for other programs
     - Safe Mode, which keeps more output queued
@@ -45,8 +46,10 @@ Environment:
 
 #include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "AsioDeviceChoice.h"
 #include "UAC_User.h"
 #include "resource.h"
 
@@ -91,6 +94,17 @@ struct Endpoint
     bool         isInput;
 };
 
+struct Device
+{
+    std::wstring path; // Interface path of the driver
+    std::wstring name;
+
+    bool operator==(const Device & other) const
+    {
+        return (path == other.path) && (name == other.name);
+    }
+};
+
 struct DeviceState
 {
     ULONG             supportedSampleRates;
@@ -99,7 +113,10 @@ struct DeviceState
     UAC_SHARING_STATE sharing;
 };
 
-std::wstring          g_devicePath; // Interface path of the driver, empty if there is no device
+std::vector<Device>   g_devices;        // The connected devices, in the order of the list in the dialog
+std::wstring          g_devicePath;     // The one that is shown, empty if there is none
+std::wstring          g_savedAsioPath;  // The one that was chosen for ASIO, which may not be connected
+bool                  g_isPicked = false; // The user picked another device in the list, and hasn't applied that yet
 std::vector<Endpoint> g_endpoints;  // The Windows inputs and outputs of that device
 DeviceState           g_state{};    // As last shown in the dialog
 std::wstring          g_defaultOutputId;
@@ -151,17 +168,17 @@ DWORD ReadState(DeviceState & state)
     return error;
 }
 
-std::wstring FindDevice()
+std::vector<Device> FindDevices()
 {
-    std::wstring found;
-    HDEVINFO     deviceInfo = SetupDiGetClassDevsW(&KSCATEGORY_AUDIO, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    std::vector<Device> devices;
+    HDEVINFO            deviceInfo = SetupDiGetClassDevsW(&KSCATEGORY_AUDIO, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (deviceInfo == INVALID_HANDLE_VALUE)
     {
-        return found;
+        return devices;
     }
 
     SP_DEVICE_INTERFACE_DATA interfaceData{sizeof(interfaceData)};
-    for (DWORD index = 0; found.empty() && SetupDiEnumDeviceInterfaces(deviceInfo, nullptr, &KSCATEGORY_AUDIO, index, &interfaceData); ++index)
+    for (DWORD index = 0; SetupDiEnumDeviceInterfaces(deviceInfo, nullptr, &KSCATEGORY_AUDIO, index, &interfaceData); ++index)
     {
         DWORD size = 0;
         SetupDiGetDeviceInterfaceDetailW(deviceInfo, &interfaceData, nullptr, 0, &size, nullptr);
@@ -184,26 +201,68 @@ std::wstring FindDevice()
 
         // The driver has several interfaces. Only the render circuit answers.
         ULONG bufferSize = 0;
-        if (DriverProperty(detail->DevicePath, KsPropertyUACLowLatencyAudio::GetBufferPeriod, false, &bufferSize, sizeof(bufferSize)) == ERROR_SUCCESS)
+        if (DriverProperty(detail->DevicePath, KsPropertyUACLowLatencyAudio::GetBufferPeriod, false, &bufferSize, sizeof(bufferSize)) != ERROR_SUCCESS)
         {
-            found = detail->DevicePath;
+            continue;
         }
+
+        // The name in the driver's setup file
+        wchar_t name[256]{};
+        if (!SetupDiGetDeviceRegistryPropertyW(deviceInfo, &device, SPDRP_DEVICEDESC, nullptr, reinterpret_cast<BYTE *>(name), sizeof(name) - sizeof(wchar_t), nullptr) || (name[0] == L'\0'))
+        {
+            wcscpy_s(name, L"USB audio device");
+        }
+        const auto sameName = std::count_if(devices.begin(), devices.end(), [&](const Device & other) { return other.name.rfind(name, 0) == 0; });
+        devices.push_back({detail->DevicePath, (sameName == 0) ? std::wstring(name) : (std::wstring(name) + L" (" + std::to_wstring(sameName + 1) + L")")});
     }
     SetupDiDestroyDeviceInfoList(deviceInfo);
-    return found;
+    return devices;
+}
+
+// Returns the path of the device that the ASIO driver opens.
+std::wstring AsioDevicePath()
+{
+    std::vector<std::wstring> paths;
+    for (const Device & device : g_devices)
+    {
+        paths.push_back(device.path);
+    }
+    return paths.empty() ? std::wstring() : paths[ChooseAsioDevice(paths, g_savedAsioPath)];
+}
+
+void ReadSavedAsioPath()
+{
+    std::vector<wchar_t> path(c_MaxAsioDevicePath + 1);
+    g_savedAsioPath.clear();
+    if (!g_devices.empty() &&
+        (DriverProperty(g_devices.front().path, KsPropertyUACLowLatencyAudio::GetAsioDevice, false, path.data(), static_cast<ULONG>(path.size() * sizeof(wchar_t))) == ERROR_SUCCESS))
+    {
+        path.back() = L'\0';
+        g_savedAsioPath = path.data();
+    }
+}
+
+// The choice is the same for all devices, but it is sent to those that ASIO doesn't use any more. They then ask an ASIO
+// application that uses them to start again, which gives it the chosen device.
+bool SaveAsioDevice(const std::wstring & chosen)
+{
+    std::wstring value = chosen;
+    const ULONG  size = static_cast<ULONG>((value.size() + 1) * sizeof(wchar_t));
+    bool         isSaved = false;
+
+    for (const Device & device : g_devices)
+    {
+        if ((device.path != chosen) && (DriverProperty(device.path, KsPropertyUACLowLatencyAudio::SetAsioDevice, true, value.data(), size) == ERROR_SUCCESS))
+        {
+            isSaved = true;
+        }
+    }
+    return isSaved || (DriverProperty(chosen, KsPropertyUACLowLatencyAudio::SetAsioDevice, true, value.data(), size) == ERROR_SUCCESS);
 }
 
 //
 // Windows sound settings
 //
-
-// Returns the device part of an interface path: \\?\usb#vid_1234&pid_5678&mi_01#instance#{class}\name
-std::wstring DevicePart(const std::wstring & path)
-{
-    const size_t begin = path.find(L"\\\\?\\");
-    const size_t end = path.find(L"#{", (begin == std::wstring::npos) ? 0 : begin);
-    return ((begin == std::wstring::npos) || (end == std::wstring::npos)) ? std::wstring() : path.substr(begin, end - begin);
-}
 
 bool BelongsToDevice(IMMDevice * endpoint)
 {
@@ -417,11 +476,11 @@ bool ShowStatus(HWND dialog)
 
     if (g_devicePath.empty())
     {
-        text = L"The mixer isn't connected, or its driver isn't installed.";
+        text = L"No device is connected, or its driver isn't installed.";
     }
     else if (DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::GetSharingState, false, &sharing, sizeof(sharing)) != ERROR_SUCCESS)
     {
-        text = L"The mixer doesn't answer. It may have been unplugged, or its driver may need an update.";
+        text = L"The device doesn't answer. It may have been unplugged, or its driver may need an update.";
     }
     else
     {
@@ -433,7 +492,11 @@ bool ShowStatus(HWND dialog)
         }
         else
         {
-            text += ProgramName(sharing.OwnerProcessId) + ((sharing.Owner == UACDeviceOwner::Asio) ? L" has the mixer to itself (ASIO)." : L" has the mixer to itself (exclusive mode).");
+            text += ProgramName(sharing.OwnerProcessId) + ((sharing.Owner == UACDeviceOwner::Asio) ? L" has the device to itself (ASIO)." : L" has the device to itself (exclusive mode).");
+        }
+        if (g_devices.size() > 1)
+        {
+            text += (g_devicePath == AsioDevicePath()) ? L" ASIO programs use this device." : L" ASIO programs use another device. Press Apply to let them use this one.";
         }
     }
 
@@ -447,6 +510,17 @@ bool ShowStatus(HWND dialog)
     return isAnswering;
 }
 
+void ShowDevices(HWND dialog)
+{
+    const HWND list = GetDlgItem(dialog, IDC_DEVICE);
+    ComboBox_ResetContent(list);
+    for (size_t index = 0; index < g_devices.size(); ++index)
+    {
+        AddItem(list, g_devices[index].name, static_cast<LPARAM>(index), g_devices[index].path == g_devicePath);
+    }
+}
+
+// Fills the dialog for the device that the user picked, if it is still there, or else for the one that ASIO uses.
 void Load(HWND dialog)
 {
     const HWND rates = GetDlgItem(dialog, IDC_SAMPLE_RATE);
@@ -458,7 +532,21 @@ void Load(HWND dialog)
         ComboBox_ResetContent(combo);
     }
 
-    g_devicePath = FindDevice();
+    const std::vector<Device> before = std::exchange(g_devices, FindDevices());
+    const std::wstring        pathBefore = g_devicePath;
+
+    ReadSavedAsioPath();
+    g_isPicked = g_isPicked && std::any_of(g_devices.begin(), g_devices.end(), [](const Device & device) { return device.path == g_devicePath; });
+    if (!g_isPicked)
+    {
+        g_devicePath = AsioDevicePath();
+    }
+    // Not while the user goes through the list, if nothing changed.
+    if ((g_devices != before) || (g_devicePath != pathBefore))
+    {
+        ShowDevices(dialog);
+    }
+
     g_state = {};
     g_endpoints.clear();
 
@@ -507,7 +595,7 @@ void Load(HWND dialog)
     {
         SendMessageW(dialog, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(GetDlgItem(dialog, IDCANCEL)), TRUE);
     }
-    for (int control : {IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_SAFE_MODE, IDC_OUTPUT, IDOK, IDC_APPLY})
+    for (int control : {IDC_DEVICE, IDC_SAMPLE_RATE, IDC_BUFFER_SIZE, IDC_SAFE_MODE, IDC_OUTPUT, IDOK, IDC_APPLY})
     {
         EnableWindow(GetDlgItem(dialog, control), available);
     }
@@ -521,6 +609,11 @@ bool Apply(HWND dialog)
     const LPARAM  output = SelectedData(dialog, IDC_OUTPUT, -1);
     const HCURSOR previousCursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     std::wstring  problems;
+
+    if (g_isPicked && (g_devicePath != g_savedAsioPath) && !SaveAsioDevice(g_devicePath))
+    {
+        problems += L"The device for ASIO programs couldn't be changed.\n";
+    }
 
     if (sampleRate != 0)
     {
@@ -543,7 +636,7 @@ bool Apply(HWND dialog)
         const DWORD error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetBufferPeriod, true, &value, sizeof(value));
         if (error == ERROR_BUSY)
         {
-            problems += L"The buffer size can't be changed while a program uses the mixer in exclusive mode.\n";
+            problems += L"The buffer size can't be changed while a program uses the device in exclusive mode.\n";
         }
         else if (error != ERROR_SUCCESS)
         {
@@ -558,7 +651,7 @@ bool Apply(HWND dialog)
         const DWORD error = DriverProperty(g_devicePath, KsPropertyUACLowLatencyAudio::SetSafeMode, true, &value, sizeof(value));
         if (error == ERROR_BUSY)
         {
-            problems += L"Safe Mode can't be changed while a program uses the mixer in exclusive mode.\n";
+            problems += L"Safe Mode can't be changed while a program uses the device in exclusive mode.\n";
         }
         else if (error != ERROR_SUCCESS)
         {
@@ -571,6 +664,7 @@ bool Apply(HWND dialog)
         problems += L"The output for Windows sound couldn't be changed.\n";
     }
 
+    g_isPicked = false;
     Load(dialog);
     SetCursor(previousCursor);
 
@@ -595,8 +689,8 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
         {
             return TRUE;
         }
-        // Look again if the mixer was away, or has just gone. It can come back at another USB port, with another path.
-        if (!g_isAvailable || !ShowStatus(dialog))
+        // Look again if the device was away, or if any device came or went. It can come back at another USB port, with another path.
+        if (!g_isAvailable || !ShowStatus(dialog) || (FindDevices() != g_devices))
         {
             g_isBusy = true;
             Load(dialog);
@@ -617,6 +711,24 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM)
                 if (applied && (LOWORD(wParam) == IDOK))
                 {
                     EndDialog(dialog, IDOK);
+                }
+            }
+            return TRUE;
+        case IDC_DEVICE:
+            if (HIWORD(wParam) == CBN_SELCHANGE)
+            {
+                const LPARAM index = SelectedData(dialog, IDC_DEVICE, -1);
+                if (!g_isBusy && (index >= 0) && (static_cast<size_t>(index) < g_devices.size()) && (g_devices[index].path != g_devicePath))
+                {
+                    g_isBusy = true;
+                    g_isPicked = true;
+                    g_devicePath = g_devices[index].path;
+                    Load(dialog);
+                    g_isBusy = false;
+                }
+                else if (g_isBusy)
+                {
+                    ShowDevices(dialog);
                 }
             }
             return TRUE;

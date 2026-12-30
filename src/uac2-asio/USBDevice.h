@@ -27,11 +27,10 @@ Environment:
 #include <windows.h>
 #include "UAC_User.h"
 
-HANDLE OpenUsbDevice(
-    _In_ const LPGUID      classGuid,
-    _In_ const TCHAR *     serviceName,
-    _In_ const TCHAR *     referenceString,
-    _In_opt_ const TCHAR * desiredPath
+// Opens the device that was chosen in the settings program, or another one if that isn't connected.
+HANDLE OpenAsioDevice(
+    _In_ const WCHAR * serviceName,
+    _In_ const WCHAR * referenceString
 );
 
 BOOL GetAudioProperty(

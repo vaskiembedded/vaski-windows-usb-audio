@@ -8,3 +8,4 @@
 #define IDC_STATUS      1004
 #define IDC_APPLY       1005
 #define IDC_SAFE_MODE   1006
+#define IDC_DEVICE      1007

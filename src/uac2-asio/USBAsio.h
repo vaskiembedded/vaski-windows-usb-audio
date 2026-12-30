@@ -212,7 +212,6 @@ class CUSBAsio : public IASIO, public CUnknown
     DWORD                         m_initialSystemTime{0};
     DWORD                         m_calculatedSystemTime{0};
     ULONGLONG                     m_initialKernelTime{0};
-    TCHAR *                       m_desiredPath{nullptr};
     long                          m_inMap[NUMOFINPUTS]{};
     long                          m_outMap[NUMOFOUTPUTS]{};
     long                          m_blockFrames{UAC_DEFAULT_ASIO_BUFFER_SIZE}; // The driver setting, the same at every sample rate
@@ -289,6 +288,5 @@ class CUSBAsio : public IASIO, public CUnknown
 
     bool RequestClockInfoChange();
 
-    bool GetDesiredPath();
     bool ObtainDeviceParameter();
 };
