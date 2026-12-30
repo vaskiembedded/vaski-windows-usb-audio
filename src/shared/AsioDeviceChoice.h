@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Lauri Koponen
+// Copyright (c) 2026 Vaski Embedded BV
 // SPDX-License-Identifier: GPL-3.0-only
 // ============================================================================
 // This is part of Vaski Windows USB Audio, which is based on the Microsoft
