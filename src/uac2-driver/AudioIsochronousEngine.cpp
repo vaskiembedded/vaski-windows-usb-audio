@@ -39,7 +39,6 @@ Environment:
 #include "StreamEngine.h"
 #include "CircuitHelper.h"
 #include "ErrorStatistics.h"
-#include "DeviceDelay.h"
 
 #ifndef __INTELLISENSE__
 #include "AudioIsochronousEngine.tmh"
@@ -5439,36 +5438,6 @@ NTSTATUS AudioIsochronousEngine::GetOutputLatency(
     ReleaseStreamWaitLock();
 
     return STATUS_SUCCESS;
-}
-
-PAGED_CODE_SEG
-_Use_decl_annotations_
-ULONG AudioIsochronousEngine::GetStreamDelay(
-    bool isInput
-)
-{
-    LONGLONG delay = 0LL;
-
-    PAGED_CODE();
-
-    AcquireStreamWaitLock();
-
-    const auto & audioProperty = m_audioStreamPropertySet.AudioProperty;
-    if (audioProperty.SampleRate != 0)
-    {
-        LONGLONG samples = isInput ? audioProperty.InputLatencyOffset : audioProperty.OutputLatencyOffset;
-        if (!isInput)
-        {
-            // Without an ASIO client, the mixing thread stays one more transfer ahead of the device.
-            samples += ((LONGLONG)audioProperty.SampleRate * m_audioStreamPropertySet.ClassicFramesPerIrp) / 1000LL;
-        }
-        samples += GetDeviceDelay(isInput, m_deviceContext->VendorId, m_deviceContext->ProductId, audioProperty.SampleRate);
-        delay = (samples * 10000000LL) / audioProperty.SampleRate;
-    }
-
-    ReleaseStreamWaitLock();
-
-    return (delay > 0LL) ? (ULONG)delay : 0UL;
 }
 
 PAGED_CODE_SEG

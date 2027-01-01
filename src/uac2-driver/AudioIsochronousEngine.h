@@ -826,13 +826,6 @@ class AudioIsochronousEngine
         _Out_ LONG & outputLatency
     );
 
-    // Returns the time between the device and the packets of Windows, in units of 100 ns.
-    __drv_maxIRQL(PASSIVE_LEVEL)
-    PAGED_CODE_SEG
-    ULONG GetStreamDelay(
-        _In_ bool isInput
-    );
-
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG
     _Success_(NT_SUCCESS(return))

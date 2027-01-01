@@ -13,7 +13,7 @@ Module Name:
 
 Abstract:
 
-    The delay inside each supported device. The driver reports it to Windows and the ASIO driver reports it to ASIO hosts.
+    The delay inside each supported device. The driver includes it in the times that it gives to Windows, and the ASIO driver reports it to ASIO hosts.
 
 Environment:
 

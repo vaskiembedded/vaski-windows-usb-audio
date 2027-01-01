@@ -600,7 +600,7 @@ class StreamObject
         _In_ ULONGLONG currentTimeUs
     ) const;
 
-    // Returns the performance counter value at which the device plays or records the first sample of the buffer, without the
+    // Returns the performance counter value at which the device plays or records the first sample of the buffer, including the
     // delay inside the device, or 0 if the bus clock is not known yet.
     __drv_maxIRQL(PASSIVE_LEVEL)
     PAGED_CODE_SEG

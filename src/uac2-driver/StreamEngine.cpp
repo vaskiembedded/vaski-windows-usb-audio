@@ -511,9 +511,9 @@ CStreamEngine::GetHWLatency(
     PAGED_CODE();
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Entry");
 
-    // The whole delay is in Delay. Windows takes FifoSize for memory that it must stay ahead of.
+    // Windows refuses buffers that are shorter than the delay. The positions and packet times include the delay instead.
     *FifoSize = 128;
-    *Delay = m_audioIsochronousEngine->GetStreamDelay(m_input);
+    *Delay = 0;
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit");
 

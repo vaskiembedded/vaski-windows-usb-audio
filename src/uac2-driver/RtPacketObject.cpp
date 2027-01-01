@@ -775,6 +775,14 @@ RtPacketObject::CopyFromRtPacketToOutputData(
         ULONGLONG estimatedQPCPosition = transferObject->CalculateEstimatedQPCPosition(bytesCopiedUpToBoundary);
         InterlockedExchange64((LONG64 *)&rtPacketInfo->RtPacketEstimatedPosition, startPosition + bytesCopiedSrcDataUpToBoundary);
 
+        if ((firstSampleQpc != 0ULL) && (blockAlign != 0) && (sampleRate != 0))
+        {
+            // Windows derives the position from this time, so it has to be when the device plays the end of the packet. That is
+            // later than now.
+            const ULONG blocksUpToBoundary = (rtPacketInfo->RtPacketSize - (ULONG)(startPosition % rtPacketInfo->RtPacketSize)) / blockAlign;
+            estimatedQPCPosition = firstSampleQpc + (((LONGLONG)blocksUpToBoundary * m_deviceContext->PerformanceCounterFrequency.QuadPart) / sampleRate);
+        }
+
         // Passing the incremented value to AcxRtStreamNotifyPacketComplete will overwrite the waveform being transferred.
         ULONGLONG completedRtPacket = (ULONG)InterlockedIncrement((PLONG)&rtPacketInfo->RtPacketCurrentPacket) - 1;
 

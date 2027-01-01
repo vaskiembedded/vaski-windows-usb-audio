@@ -36,6 +36,7 @@ Environment:
 #include "RtPacketObject.h"
 #include "AsioBufferObject.h"
 #include "AudioIsochronousEngine.h"
+#include "DeviceDelay.h"
 
 #ifndef __INTELLISENSE__
 #include "StreamObject.tmh"
@@ -2005,6 +2006,9 @@ ULONGLONG StreamObject::GetFirstSampleQpc(
         timeUs -= 1000LL / packetsPerMs;
     }
     timeUs += ((LONGLONG)(buffer.Offset / bytesPerBlock) * 1000000LL) / sampleRate;
+
+    const LONGLONG deviceDelayUs = ((LONGLONG)GetDeviceDelay(isInput, m_deviceContext->VendorId, m_deviceContext->ProductId, sampleRate) * 1000000LL) / sampleRate;
+    timeUs += isInput ? -deviceDelayUs : deviceDelayUs;
 
     // In two parts, because the product of the whole time and the frequency doesn't fit after some days.
     return (timeUs <= 0LL) ? 0ULL : (((ULONGLONG)timeUs / 1000000ULL) * frequency) + ((((ULONGLONG)timeUs % 1000000ULL) * frequency) / 1000000ULL);
