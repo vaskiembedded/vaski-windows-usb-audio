@@ -24,8 +24,8 @@ Environment:
 #pragma once
 
 // The delay inside a device, from its USB input to its USB output, in samples. The driver only knows its own buffers, and the
-// device doesn't report this. It was measured as the loopback round trip minus the driver's buffers. It is the same for every
-// buffer size and with Safe Mode on or off.
+// device doesn't report this. It was measured as the loopback round trip minus the driver's buffers, and includes the
+// conversions to and from analog. It is the same for every buffer size and with Safe Mode on or off.
 struct DeviceDelay
 {
     USHORT VendorId;
