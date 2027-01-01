@@ -184,12 +184,14 @@
       <WppKernelMode>true</WppKernelMode>
       <AdditionalIncludeDirectories>$(DDK_INC_PATH);$(DDK_INC_PATH)acx\km\$(ACX_VERSION_MAJOR).$(ACX_VERSION_MINOR);..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>ACX_VERSION_MAJOR=1;ACX_VERSION_MINOR=1;KMDF_VERSION_MAJOR=1;KMDF_VERSION_MINOR=31;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>true</SDLCheck>
     </ClCompile>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
     </DriverSign>
     <Link>
       <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)usbdex.lib;$(DDK_LIB_PATH)usbd.lib;$(DDK_LIB_PATH)ntstrsafe.lib;$(DDK_LIB_PATH)libcntpr.lib;$(DDK_LIB_PATH)wpprecorder.lib;$(DDK_LIB_PATH)acx\km\$(ACX_VERSION_MAJOR).$(ACX_VERSION_MINOR)\acxstub.lib</AdditionalDependencies>
+      <CETCompat>true</CETCompat>
       <GenerateDebugInformation>DebugFull</GenerateDebugInformation>
     </Link>
     <PreBuildEvent>
@@ -208,12 +210,14 @@
       <WppKernelMode>true</WppKernelMode>
       <AdditionalIncludeDirectories>$(DDK_INC_PATH);$(DDK_INC_PATH)acx\km\$(ACX_VERSION_MAJOR).$(ACX_VERSION_MINOR);..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>ACX_VERSION_MAJOR=1;ACX_VERSION_MINOR=1;KMDF_VERSION_MAJOR=1;KMDF_VERSION_MINOR=31;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>true</SDLCheck>
     </ClCompile>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
     </DriverSign>
     <Link>
       <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)usbdex.lib;$(DDK_LIB_PATH)usbd.lib;$(DDK_LIB_PATH)ntstrsafe.lib;$(DDK_LIB_PATH)libcntpr.lib;$(DDK_LIB_PATH)wpprecorder.lib;$(DDK_LIB_PATH)acx\km\$(ACX_VERSION_MAJOR).$(ACX_VERSION_MINOR)\acxstub.lib</AdditionalDependencies>
+      <CETCompat>true</CETCompat>
     </Link>
     <PreBuildEvent>
       <Command>
@@ -231,6 +235,7 @@
       <WppKernelMode>true</WppKernelMode>
       <AdditionalIncludeDirectories>$(DDK_INC_PATH);$(DDK_INC_PATH)acx\km\$(ACX_VERSION_MAJOR).$(ACX_VERSION_MINOR);..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>ACX_VERSION_MAJOR=1;ACX_VERSION_MINOR=1;KMDF_VERSION_MAJOR=1;KMDF_VERSION_MINOR=31;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>true</SDLCheck>
     </ClCompile>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
@@ -255,6 +260,7 @@
       <WppKernelMode>true</WppKernelMode>
       <AdditionalIncludeDirectories>$(DDK_INC_PATH);$(DDK_INC_PATH)acx\km\$(ACX_VERSION_MAJOR).$(ACX_VERSION_MINOR);..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>ACX_VERSION_MAJOR=1;ACX_VERSION_MINOR=1;KMDF_VERSION_MAJOR=1;KMDF_VERSION_MINOR=31;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>true</SDLCheck>
     </ClCompile>
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
