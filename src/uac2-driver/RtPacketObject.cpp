@@ -777,10 +777,10 @@ RtPacketObject::CopyFromRtPacketToOutputData(
 
         if ((firstSampleQpc != 0ULL) && (blockAlign != 0) && (sampleRate != 0))
         {
-            // Windows derives the position from this time, so it has to be when the device plays the end of the packet. That is
-            // later than now.
-            const ULONG blocksUpToBoundary = (rtPacketInfo->RtPacketSize - (ULONG)(startPosition % rtPacketInfo->RtPacketSize)) / blockAlign;
-            estimatedQPCPosition = firstSampleQpc + (((LONGLONG)blocksUpToBoundary * m_deviceContext->PerformanceCounterFrequency.QuadPart) / sampleRate);
+            // Windows derives the position from this time. It takes it as the moment when the device has played everything that
+            // was written, and that includes the next packet. So it has to be the end of the next packet, which is later than now.
+            const ULONG blocksUpToNextEnd = ((2 * rtPacketInfo->RtPacketSize) - (ULONG)(startPosition % rtPacketInfo->RtPacketSize)) / blockAlign;
+            estimatedQPCPosition = firstSampleQpc + (((LONGLONG)blocksUpToNextEnd * m_deviceContext->PerformanceCounterFrequency.QuadPart) / sampleRate);
         }
 
         // Passing the incremented value to AcxRtStreamNotifyPacketComplete will overwrite the waveform being transferred.
