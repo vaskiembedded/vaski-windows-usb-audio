@@ -231,6 +231,7 @@ class CStreamEngine
     ULONG                    m_packetSize;
     ULONG                    m_firstPacketOffset;
     ACX_STREAM_STATE         m_currentState;
+    ULONGLONG                m_pausedPosition{0ULL}; // In blocks
     ACXSTREAM                m_stream;
     ACXDATAFORMAT            m_streamFormat;
     ULONG                    m_deviceIndex;

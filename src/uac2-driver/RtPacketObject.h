@@ -116,6 +116,7 @@ class RtPacketObject
         _In_ ULONG                           length,
         _In_ ULONG                           totalProcessedBytesSoFar,
         _In_ TransferObject *                transferObject,
+        _In_ ULONGLONG                       firstSampleQpc,
         _In_ ULONG                           usbBytesPerSample,
         _In_ ULONG                           usbValidBitsPerSample,
         _In_ ULONG                           usbChannels
@@ -131,6 +132,7 @@ class RtPacketObject
         _In_ ULONG                      length,
         _In_ ULONG                      totalProcessedBytesSoFar,
         _In_ TransferObject *           transferObject,
+        _In_ ULONGLONG                  firstSampleQpc,
         _In_ ULONG                      usbBytesPerSample,
         _In_ ULONG                      usbValidBitsPerSample,
         _In_ ULONG                      usbChannels
@@ -196,11 +198,67 @@ class RtPacketObject
         ULONGLONG RtPacketPosition{0ULL};
         ULONGLONG RtPacketEstimatedPosition{0ULL};
         ULONG     RtPacketCurrentPacket{0};
-        ULONGLONG LastPacketStartQpcPosition{0ULL};
+        ULONGLONG LastPacketStartQpcPosition{0ULL}; // When the first sample of the last complete packet was recorded. Capture only.
         ULONG     UsbChannel{0}; // stereo 2nd stream will be 2
         ULONG     Channels{0};   // Number of channels in Acx Audio
         volatile LONG Pause{FALSE};
+
+        // The block that the last copy started with, and the time at which the device plays or records it. The position at any
+        // other time follows from these two and the sample rate.
+        KSPIN_LOCK PositionLock{};
+        ULONGLONG  ReferenceBlock{0ULL};
+        ULONGLONG  ReferenceQpc{0ULL}; // 0 until the first copy after a start
+        ULONG      SampleRate{0};
+        ULONGLONG  CopiedBlocks{0ULL};
+        ULONGLONG  ReportedBlocks{0ULL}; // The position must not go back.
     } RT_PACKET_INFO;
+
+    // A capture position can be ahead of what was copied, by the time between two copies. It stops this far ahead.
+    static constexpr ULONG c_maximumCaptureLeadMs = 20;
+
+    // Moves the packet position past the bytes just copied. firstSampleQpc is when the device plays or records the first of them.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void AdvancePosition(
+        _Inout_ RT_PACKET_INFO & rtPacketInfo,
+        _In_ ULONG               bytesCopied,
+        _In_ ULONG               blockAlign,
+        _In_ ULONG               sampleRate,
+        _In_ ULONGLONG           firstSampleQpc
+    );
+
+    // Counts a packet that has been filled, and returns its index.
+    static __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    ULONG CompleteCapturePacket(
+        _Inout_ RT_PACKET_INFO & rtPacketInfo,
+        _In_ ULONGLONG           packetStartQpc
+    );
+
+    static __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void ReadCapturePacket(
+        _Inout_ RT_PACKET_INFO & rtPacketInfo,
+        _Out_ ULONG &            lastCapturePacket,
+        _Out_ ULONGLONG &        packetStartQpc
+    );
+
+    // Returns the position now, and the time that counts as now.
+    __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    ULONGLONG EstimatePosition(
+        _In_ bool                isInput,
+        _Inout_ RT_PACKET_INFO & rtPacketInfo,
+        _Out_ ULONGLONG &        qpcPosition
+    );
+
+    // Forgets when the last samples were played or recorded. isNewStream also moves the position back to the start.
+    static __drv_maxIRQL(DISPATCH_LEVEL)
+    NONPAGED_CODE_SEG
+    void ResetPosition(
+        _Inout_ RT_PACKET_INFO & rtPacketInfo,
+        _In_ bool                isNewStream
+    );
 
     const PDEVICE_CONTEXT    m_deviceContext;
     AudioIsochronousEngine * m_audioIsochronousEngine{nullptr};

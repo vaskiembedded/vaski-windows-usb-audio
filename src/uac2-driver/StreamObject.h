@@ -71,6 +71,7 @@ typedef struct BUFFER_PROPERTY_
     ULONG            Offset; // Usually 0, but when an ASIO buffer boundary is reached, the number of bytes up to the boundary is filled in.
     ULONG            Length;
     ULONG            TotalProcessedBytesSoFar;
+    LONGLONG         PacketNumber; // Counted from the first packet of the stream
     TransferObject * TransferObject;
 } BUFFER_PROPERTY, *PBUFFER_PROPERTY;
 
@@ -597,6 +598,15 @@ class StreamObject
         _In_ LONGLONG  packet,
         _In_ ULONG     packetsPerMs,
         _In_ ULONGLONG currentTimeUs
+    ) const;
+
+    // Returns the performance counter value at which the device plays or records the first sample of the buffer, without the
+    // delay inside the device, or 0 if the bus clock is not known yet.
+    __drv_maxIRQL(PASSIVE_LEVEL)
+    PAGED_CODE_SEG
+    ULONGLONG GetFirstSampleQpc(
+        _In_ bool                    isInput,
+        _In_ const BUFFER_PROPERTY & buffer
     ) const;
 
     __drv_maxIRQL(DISPATCH_LEVEL)

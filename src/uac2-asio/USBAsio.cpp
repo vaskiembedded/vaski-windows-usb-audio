@@ -37,6 +37,7 @@ Environment:
 #include "ChannelName.h"
 #include "USBAsio.h"
 #include "USBDevice.h"
+#include "DeviceDelay.h"
 #include "print_.h"
 #include "resource.h"
 
@@ -103,25 +104,6 @@ static const ULONG c_FrameRateList[] = {
 };
 static const ULONG c_FrameRateListNumber = sizeof(c_FrameRateList) / sizeof(c_FrameRateList[0]);
 
-// The delay inside a device, from its USB input to its USB output, in samples. The driver only knows its own buffers, and the
-// device doesn't report this. It was measured as the loopback round trip minus the driver's buffers. It is the same for every
-// buffer size and with Safe Mode on or off.
-struct DeviceDelay
-{
-    USHORT VendorId;
-    USHORT ProductId;
-    ULONG  SampleRate;
-    long   Samples;
-};
-static constexpr DeviceDelay c_DeviceDelays[] = {
-    {0xAA54, 0x7F0B, 44100, 180}, // Rodec MX Modular
-    {0xAA54, 0x7F0B, 48000, 150},
-    {0xAA54, 0x7F0B, 96000, 180},
-    {0xAA54, 0x7F8C, 44100, 120}, // Rodec One
-    {0xAA54, 0x7F8C, 48000, 115},
-    {0xAA54, 0x7F8C, 96000, 140},
-};
-
 static HMODULE GetOwnModule()
 {
     HMODULE module = nullptr;
@@ -134,18 +116,6 @@ static std::shared_ptr<UCHAR> AllocateSampleBuffer(size_t size, size_t headerSiz
 {
     constexpr size_t alignment = 64;
     return std::shared_ptr<UCHAR>(static_cast<UCHAR *>(_aligned_offset_malloc(size, alignment, headerSize)), [](UCHAR * memory) { _aligned_free(memory); });
-}
-
-static long GetDeviceDelay(USHORT vendorId, USHORT productId, ULONG sampleRate)
-{
-    for (const DeviceDelay & delay : c_DeviceDelays)
-    {
-        if ((delay.VendorId == vendorId) && (delay.ProductId == productId) && (delay.SampleRate == sampleRate))
-        {
-            return delay.Samples;
-        }
-    }
-    return 0;
 }
 
 HRESULT RegisterAsioDriver()
@@ -1610,10 +1580,9 @@ bool CUSBAsio::GetLatency()
     inputLatency += m_blockFrames;
     outputLatency += m_blockFrames;
 
-    // Only the sum could be measured, so each direction gets half. A host uses the sum to line up a recording with what it played.
-    const long deviceDelay = GetDeviceDelay(m_audioProperty.VendorId, m_audioProperty.ProductId, (ULONG)m_sampleRate);
-    m_inputLatency = inputLatency + deviceDelay / 2;
-    m_outputLatency = outputLatency + deviceDelay - (deviceDelay / 2);
+    // A host uses the sum of both to line up a recording with what it played.
+    m_inputLatency = inputLatency + GetDeviceDelay(true, m_audioProperty.VendorId, m_audioProperty.ProductId, (ULONG)m_sampleRate);
+    m_outputLatency = outputLatency + GetDeviceDelay(false, m_audioProperty.VendorId, m_audioProperty.ProductId, (ULONG)m_sampleRate);
 
     info_print_(_T("latency is in:%d, out:%d samples.\n"), m_inputLatency, m_outputLatency);
 

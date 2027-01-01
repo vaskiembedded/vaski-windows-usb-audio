@@ -1240,6 +1240,7 @@ bool StreamObject::CreateCompletedInputPacketList(
                 inputBuffers[i].Offset = 0;
                 inputBuffers[i].Irp = irp;
                 inputBuffers[i].Packet = packet;
+                inputBuffers[i].PacketNumber = m_inputProcessedPacket + evaluatedPacketsCount;
                 inputBuffers[i].TransferObject = transferObject;
                 if (inputBuffers[i].Length != 0)
                 {
@@ -1294,6 +1295,7 @@ bool StreamObject::CreateCompletedOutputPacketList(
                 outputBuffers[outputBuffersCount].Offset = 0;
                 outputBuffers[outputBuffersCount].Irp = irp;
                 outputBuffers[outputBuffersCount].Packet = packet;
+                outputBuffers[outputBuffersCount].PacketNumber = m_outputProcessedPacket;
                 outputBuffers[outputBuffersCount].TransferObject = transferObject;
                 // if (transferObject->MarkForAsio[packet] == 0 && handleAsioBuffer)
                 // {
@@ -1975,6 +1977,40 @@ LONGLONG StreamObject::GetTimeUntilBusUs(
 }
 
 _Use_decl_annotations_
+PAGED_CODE_SEG
+ULONGLONG StreamObject::GetFirstSampleQpc(
+    bool                    isInput,
+    const BUFFER_PROPERTY & buffer
+) const
+{
+    PAGED_CODE();
+
+    const auto &    propertySet = m_audioIsochronousEngine->GetAudioStreamPropertySet();
+    const ULONG     interval = isInput ? m_audioIsochronousEngine->GetInputInterfaceAndPipe().PipeInfo.Interval : m_audioIsochronousEngine->GetOutputInterfaceAndPipe().PipeInfo.Interval;
+    const ULONG     packetsPerMs = m_deviceContext->FramesPerMs >> (interval - 1);
+    const ULONG     bytesPerBlock = isInput ? propertySet.InputProperty.BytesPerBlock : propertySet.OutputProperty.BytesPerBlock;
+    const ULONG     sampleRate = propertySet.AudioProperty.SampleRate;
+    const ULONG     firstFrame = isInput ? (m_inputFirstIsoFrame + m_inputFrameSlip) : (m_outputFirstIsoFrame + m_outputFrameSlip);
+    const ULONGLONG frequency = m_deviceContext->PerformanceCounterFrequency.QuadPart;
+
+    if ((m_busClockUs == MAXLONGLONG) || (packetsPerMs == 0) || (bytesPerBlock == 0) || (sampleRate == 0))
+    {
+        return 0ULL;
+    }
+
+    LONGLONG timeUs = GetTimeUntilBusUs(firstFrame, buffer.PacketNumber, packetsPerMs, 0ULL);
+    if (isInput)
+    {
+        // The device recorded these samples while the packet before this one was on the bus.
+        timeUs -= 1000LL / packetsPerMs;
+    }
+    timeUs += ((LONGLONG)(buffer.Offset / bytesPerBlock) * 1000000LL) / sampleRate;
+
+    // In two parts, because the product of the whole time and the frequency doesn't fit after some days.
+    return (timeUs <= 0LL) ? 0ULL : (((ULONGLONG)timeUs / 1000000ULL) * frequency) + ((((ULONGLONG)timeUs % 1000000ULL) * frequency) / 1000000ULL);
+}
+
+_Use_decl_annotations_
 NONPAGED_CODE_SEG
 void StreamObject::RecordTiming(
     UAC_TIMING_DISTRIBUTION & distribution,
@@ -2288,6 +2324,8 @@ void StreamObject::MixingEngineThreadMain(
                         inRemainder.Irp = m_inputBuffers[inBuffersCount].Irp;
                         inRemainder.Packet = m_inputBuffers[inBuffersCount].Packet;
                         inRemainder.PacketId = m_inputBuffers[inBuffersCount].PacketId;
+                        inRemainder.PacketNumber = m_inputBuffers[inBuffersCount].PacketNumber;
+                        inRemainder.TotalProcessedBytesSoFar = m_inputBuffers[inBuffersCount].TotalProcessedBytesSoFar + (ULONG)asioRemainBytes;
                         inRemainder.Length = m_inputBuffers[inBuffersCount].Length - (ULONG)asioRemainBytes;
                         inRemainder.Buffer = m_inputBuffers[inBuffersCount].Buffer;
                         inRemainder.TransferObject = m_inputBuffers[inBuffersCount].TransferObject;
@@ -2427,6 +2465,8 @@ void StreamObject::MixingEngineThreadMain(
                             outRemainder.Irp = m_outputBuffers[outBuffersCount].Irp;
                             outRemainder.Packet = m_outputBuffers[outBuffersCount].Packet;
                             outRemainder.PacketId = m_outputBuffers[outBuffersCount].PacketId;
+                            outRemainder.PacketNumber = m_outputBuffers[outBuffersCount].PacketNumber;
+                            outRemainder.TotalProcessedBytesSoFar = m_outputBuffers[outBuffersCount].TotalProcessedBytesSoFar + (ULONG)asioRemain;
                             outRemainder.Length = m_outputBuffers[outBuffersCount].Length - (ULONG)asioRemain;
                             outRemainder.Buffer = m_outputBuffers[outBuffersCount].Buffer;
                             outRemainder.TransferObject = m_outputBuffers[outBuffersCount].TransferObject;
@@ -2518,6 +2558,7 @@ void StreamObject::MixingEngineThreadMain(
                                 m_inputBuffers[bufIndex].Length,
                                 m_inputBuffers[bufIndex].TotalProcessedBytesSoFar,
                                 m_inputBuffers[bufIndex].TransferObject,
+                                GetFirstSampleQpc(true, m_inputBuffers[bufIndex]),
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.BytesPerSample /* ex: 3 */,
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.ValidBitsPerSample /* ex: 24*/,
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.UsbChannels
@@ -2573,6 +2614,7 @@ void StreamObject::MixingEngineThreadMain(
                                     transferSize,
                                     m_outputBuffers[bufIndex].TotalProcessedBytesSoFar,
                                     m_outputBuffers[bufIndex].TransferObject,
+                                    GetFirstSampleQpc(false, m_outputBuffers[bufIndex]),
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.BytesPerSample /* ex: 3 */,
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.ValidBitsPerSample /* ex: 24*/,
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.UsbChannels
@@ -2703,6 +2745,7 @@ void StreamObject::MixingEngineThreadMainWithoutASIO(
         // Use WdfUsbTargetDeviceRetrieveCurrentFrameNumber() instead of USB_BUS_INTERFACE_USBDI_V1::QueryBusTime().
         // Use USB bus time for control
         ULONG usbBusTimeCurrent = GetCurrentFrame(deviceContext);
+        UpdateBusClock(usbBusTimeCurrent);
 
         // Guess USB bus time so that you can respond even if the obtained USB bus time is an abnormal value.
         ULONG usbBusTimeDiff = EstimateUSBBusTime(usbBusTimeCurrent, pcDiffUs);
@@ -2897,6 +2940,7 @@ void StreamObject::MixingEngineThreadMainWithoutASIO(
                                 m_inputBuffers[bufIndex].Length,
                                 m_inputBuffers[bufIndex].TotalProcessedBytesSoFar,
                                 m_inputBuffers[bufIndex].TransferObject,
+                                GetFirstSampleQpc(true, m_inputBuffers[bufIndex]),
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.BytesPerSample /* ex: 3 */,
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.ValidBitsPerSample /* ex: 24*/,
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.UsbChannels
@@ -2939,6 +2983,7 @@ void StreamObject::MixingEngineThreadMainWithoutASIO(
                                     transferSize,
                                     m_outputBuffers[bufIndex].TotalProcessedBytesSoFar,
                                     m_outputBuffers[bufIndex].TransferObject,
+                                    GetFirstSampleQpc(false, m_outputBuffers[bufIndex]),
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.BytesPerSample /* ex: 3 */,
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.ValidBitsPerSample /* ex: 24*/,
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.UsbChannels
@@ -3030,6 +3075,7 @@ void StreamObject::MixingEngineInputThreadMainWithoutASIO(
         // Use WdfUsbTargetDeviceRetrieveCurrentFrameNumber() instead of USB_BUS_INTERFACE_USBDI_V1::QueryBusTime().
         // Use USB bus time for control
         ULONG usbBusTimeCurrent = GetCurrentFrame(deviceContext);
+        UpdateBusClock(usbBusTimeCurrent);
 
         // Guess USB bus time so that you can respond even if the obtained USB bus time is an abnormal value.
         ULONG usbBusTimeDiff = EstimateUSBBusTime(usbBusTimeCurrent, pcDiffUs);
@@ -3112,6 +3158,7 @@ void StreamObject::MixingEngineInputThreadMainWithoutASIO(
                                 m_inputBuffers[bufIndex].Length,
                                 m_inputBuffers[bufIndex].TotalProcessedBytesSoFar,
                                 m_inputBuffers[bufIndex].TransferObject,
+                                GetFirstSampleQpc(true, m_inputBuffers[bufIndex]),
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.BytesPerSample /* ex: 3 */,
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.ValidBitsPerSample /* ex: 24*/,
                                 m_audioIsochronousEngine->GetAudioStreamPropertySet().InputProperty.UsbChannels
@@ -3198,6 +3245,7 @@ void StreamObject::MixingEngineOutputThreadMainWithoutASIO(
         // Use WdfUsbTargetDeviceRetrieveCurrentFrameNumber() instead of USB_BUS_INTERFACE_USBDI_V1::QueryBusTime().
         // Use USB bus time for control
         ULONG usbBusTimeCurrent = GetCurrentFrame(deviceContext);
+        UpdateBusClock(usbBusTimeCurrent);
 
         // Guess USB bus time so that you can respond even if the obtained USB bus time is an abnormal value.
         ULONG usbBusTimeDiff = EstimateUSBBusTime(usbBusTimeCurrent, pcDiffUs);
@@ -3316,6 +3364,7 @@ void StreamObject::MixingEngineOutputThreadMainWithoutASIO(
                                     transferSize,
                                     m_outputBuffers[bufIndex].TotalProcessedBytesSoFar,
                                     m_outputBuffers[bufIndex].TransferObject,
+                                    GetFirstSampleQpc(false, m_outputBuffers[bufIndex]),
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.BytesPerSample /* ex: 3 */,
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.ValidBitsPerSample /* ex: 24*/,
                                     m_audioIsochronousEngine->GetAudioStreamPropertySet().OutputProperty.UsbChannels

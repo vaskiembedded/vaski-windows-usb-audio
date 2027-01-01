@@ -246,8 +246,8 @@ void RtPacketObject::ResetInternal(
     if (deviceIndex < numOfDevices)
     {
         InterlockedExchange64((LONG64 *)&rtPacketInfo[deviceIndex].RtPacketEstimatedPosition, 0);
-        InterlockedExchange64((LONG64 *)&rtPacketInfo[deviceIndex].LastPacketStartQpcPosition, 0);
-        TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - index, estimatedQPCPosition, lastPacketStartQpcPosition, %d, %llu, %llu", deviceIndex, rtPacketInfo[deviceIndex].RtPacketEstimatedPosition, rtPacketInfo[deviceIndex].LastPacketStartQpcPosition);
+        ResetPosition(rtPacketInfo[deviceIndex], false);
+        TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - index, estimatedQPCPosition, %d, %llu", deviceIndex, rtPacketInfo[deviceIndex].RtPacketEstimatedPosition);
     }
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit");
 }
@@ -494,6 +494,7 @@ RtPacketObject::CopyFromRtPacketToOutputData(
     ULONG            length,
     ULONG            totalProcessedBytesSoFar,
     TransferObject * transferObject,
+    ULONGLONG        firstSampleQpc,
     ULONG            usbBytesPerSample,
     ULONG /* usbValidBitsPerSample */,
     ULONG usbChannels
@@ -760,22 +761,22 @@ RtPacketObject::CopyFromRtPacketToOutputData(
         break;
     }
 
-    if (rtPacketInfo->LastPacketStartQpcPosition == 0)
-    {
-        ULONGLONG estimatedQPCPosition = transferObject->CalculateEstimatedQPCPosition(0);
-        InterlockedExchange64((LONG64 *)&rtPacketInfo->LastPacketStartQpcPosition, estimatedQPCPosition);
-    }
+    const ULONGLONG startPosition = rtPacketInfo->RtPacketPosition;
+    const ULONG     blockAlign = m_outputBytesPerSample * rtPacketInfo->Channels;
+    const ULONG     sampleRate = m_audioIsochronousEngine->GetAudioStreamPropertySet().AudioProperty.SampleRate;
+
+    // Before Windows is told about a complete packet, because it may ask for the position then.
+    AdvancePosition(*rtPacketInfo, bytesCopiedSrcData, blockAlign, sampleRate, firstSampleQpc);
 
     if (fedRtPacket)
     {
         // Calculate the time when filling is completed in RtPacket.
         // The ratio used in the calculation is based on the amount of data transferred within this URB. For output, use DST.
         ULONGLONG estimatedQPCPosition = transferObject->CalculateEstimatedQPCPosition(bytesCopiedUpToBoundary);
-        InterlockedExchange64((LONG64 *)&rtPacketInfo->RtPacketEstimatedPosition, rtPacketInfo->RtPacketPosition + bytesCopiedSrcDataUpToBoundary);
+        InterlockedExchange64((LONG64 *)&rtPacketInfo->RtPacketEstimatedPosition, startPosition + bytesCopiedSrcDataUpToBoundary);
 
         // Passing the incremented value to AcxRtStreamNotifyPacketComplete will overwrite the waveform being transferred.
         ULONGLONG completedRtPacket = (ULONG)InterlockedIncrement((PLONG)&rtPacketInfo->RtPacketCurrentPacket) - 1;
-        InterlockedExchange64((LONG64 *)&rtPacketInfo->LastPacketStartQpcPosition, estimatedQPCPosition);
 
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - index, completedRtPacket, estimatedQPCPosition, qpcPosition, PeriodQPCPosition, bytesCopiedUpToBoundary, TransferredBytesInThisIrp, RtPacketEstimatedPosition, bytesCopiedSrcDataUpToBoundary, %d, %llu, %llu, %llu, %llu, %u, %u, %llu, %u", transferObject->GetIndex(), completedRtPacket, estimatedQPCPosition, transferObject->GetQPCPosition(), transferObject->GetPeriodQPCPosition(), bytesCopiedUpToBoundary, transferObject->GetTransferredBytesInThisIrp(), rtPacketInfo->RtPacketEstimatedPosition, bytesCopiedSrcDataUpToBoundary);
 
@@ -786,7 +787,6 @@ RtPacketObject::CopyFromRtPacketToOutputData(
             (void)AcxRtStreamNotifyPacketComplete(streamEngine->GetACXStream(), completedRtPacket, estimatedQPCPosition);
         }
     }
-    InterlockedAdd64((LONG64 *)&(rtPacketInfo->RtPacketPosition), bytesCopiedSrcData);
 
 CopyFromRtPacketToOutputData_Exit:
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit, RtPacketPosition, bytesCopiedSrcData, bytesCopiedUpToBoundary = %llu, %u, %u", rtPacketInfo->RtPacketPosition, bytesCopiedSrcData, bytesCopiedUpToBoundary);
@@ -804,6 +804,7 @@ RtPacketObject::CopyToRtPacketFromInputData(
     ULONG            length,
     ULONG            totalProcessedBytesSoFar,
     TransferObject * transferObject,
+    ULONGLONG        firstSampleQpc,
     ULONG            usbBytesPerSample,
     ULONG /* usbValidBitsPerSample */,
     ULONG usbChannels
@@ -1032,20 +1033,35 @@ RtPacketObject::CopyToRtPacketFromInputData(
         break;
     }
 
-    if (rtPacketInfo->LastPacketStartQpcPosition == 0)
-    {
-        ULONGLONG estimatedQPCPosition = transferObject->CalculateEstimatedQPCPosition(0);
-        InterlockedExchange64((LONG64 *)&rtPacketInfo->LastPacketStartQpcPosition, estimatedQPCPosition);
-    }
+    const ULONGLONG startPosition = rtPacketInfo->RtPacketPosition;
+    const ULONG     blockAlign = m_inputBytesPerSample * rtPacketInfo->Channels;
+    const ULONG     sampleRate = m_audioIsochronousEngine->GetAudioStreamPropertySet().AudioProperty.SampleRate;
+
+    // Before Windows is told about a complete packet, because it may ask for the position then.
+    AdvancePosition(*rtPacketInfo, bytesCopiedDstData, blockAlign, sampleRate, firstSampleQpc);
 
     if (filledRtPacket)
     { // Calculate the time when filling is completed in RtPacket.
         // The ratio used in the calculation is based on the amount of data transferred within this URB. For input, use SRC.
         ULONGLONG estimatedQPCPosition = transferObject->CalculateEstimatedQPCPosition(bytesCopiedUpToBoundary);
-        InterlockedExchange64((LONG64 *)&rtPacketInfo->RtPacketEstimatedPosition, rtPacketInfo->RtPacketPosition + bytesCopiedDstDataUpToBoundary);
+        InterlockedExchange64((LONG64 *)&rtPacketInfo->RtPacketEstimatedPosition, startPosition + bytesCopiedDstDataUpToBoundary);
 
-        ULONGLONG completedRtPacket = (ULONG)InterlockedIncrement((PLONG)&rtPacketInfo->RtPacketCurrentPacket) - 1;
-        InterlockedExchange64((LONG64 *)&rtPacketInfo->LastPacketStartQpcPosition, estimatedQPCPosition);
+        const LONGLONG frequency = m_deviceContext->PerformanceCounterFrequency.QuadPart;
+        const ULONG    blocksPerRtPacket = (blockAlign != 0) ? (rtPacketInfo->RtPacketSize / blockAlign) : 0;
+        LONGLONG       rtPacketDuration = 0LL;
+
+        if (sampleRate != 0)
+        {
+            rtPacketDuration = ((LONGLONG)blocksPerRtPacket * frequency) / sampleRate;
+            if ((firstSampleQpc != 0ULL) && (blockAlign != 0))
+            {
+                // The bus time of the samples is more accurate than an estimate from when the transfer was processed.
+                const ULONG blocksUpToBoundary = (rtPacketInfo->RtPacketSize - (ULONG)(startPosition % rtPacketInfo->RtPacketSize)) / blockAlign;
+                estimatedQPCPosition = firstSampleQpc + (((LONGLONG)blocksUpToBoundary * frequency) / sampleRate);
+            }
+        }
+
+        ULONGLONG completedRtPacket = CompleteCapturePacket(*rtPacketInfo, estimatedQPCPosition - rtPacketDuration);
 
         TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - index, completedRtPacket, estimatedQPCPosition, qpcPosition, PeriodQPCPosition, bytesCopiedUpToBoundary, TransferredBytesInThisIrp, RtPacketEstimatedPosition, bytesCopiedDstDataUpToBoundary, %d, %llu, %llu, %llu, %llu, %u, %u, %llu, %u", transferObject->GetIndex(), completedRtPacket, estimatedQPCPosition, transferObject->GetQPCPosition(), transferObject->GetPeriodQPCPosition(), bytesCopiedUpToBoundary, transferObject->GetTransferredBytesInThisIrp(), rtPacketInfo->RtPacketEstimatedPosition, bytesCopiedDstDataUpToBoundary);
 
@@ -1060,7 +1076,6 @@ RtPacketObject::CopyToRtPacketFromInputData(
             TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "can't call AcxRtStreamNotifyPacketComplete, %p, %p", streamEngine, (streamEngine != nullptr) ? streamEngine->GetACXStream() : nullptr);
         }
     }
-    InterlockedAdd64((LONG64 *)&(rtPacketInfo->RtPacketPosition), bytesCopiedDstData);
 
 CopyToRtPacketFromInputData_Exit:
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit, RtPacketPosition, bytesCopiedUpToBoundary, bytesCopiedDstData = %llu, %u, %u", rtPacketInfo->RtPacketPosition, bytesCopiedUpToBoundary, bytesCopiedDstData);
@@ -1145,7 +1160,7 @@ RtPacketObject::ResetCurrentPacket(
     RETURN_NTSTATUS_IF_TRUE(deviceIndex >= numOfDevices, STATUS_INVALID_PARAMETER);
 
     InterlockedExchange((PLONG)&rtPacketInfo[deviceIndex].RtPacketCurrentPacket, 0);
-    InterlockedExchange64((LONG64 *)&rtPacketInfo[deviceIndex].RtPacketPosition, 0);
+    ResetPosition(rtPacketInfo[deviceIndex], true);
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit");
 
@@ -1170,8 +1185,7 @@ RtPacketObject::GetCapturePacket(
 
     RETURN_NTSTATUS_IF_TRUE(deviceIndex >= m_numOfInputDevices, STATUS_INVALID_PARAMETER);
 
-    *lastCapturePacket = (ULONG)InterlockedCompareExchange((LONG *)&m_inputRtPacketInfo[deviceIndex].RtPacketCurrentPacket, -1, -1) - 1;
-    *qpcPacketStart = InterlockedCompareExchange64((LONG64 *)&m_inputRtPacketInfo[deviceIndex].LastPacketStartQpcPosition, -1, -1);
+    ReadCapturePacket(m_inputRtPacketInfo[deviceIndex], *lastCapturePacket, *qpcPacketStart);
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit");
 
@@ -1189,10 +1203,8 @@ RtPacketObject::GetPresentationPosition(
 )
 {
     NTSTATUS         status = STATUS_SUCCESS;
-    ULONGLONG        qpcPositionNow = KeQueryPerformanceCounter(nullptr).QuadPart;
     RT_PACKET_INFO * rtPacketInfo = nullptr;
     ULONG            numOfDevices;
-    ULONG            bytesPerSample;
 
     PAGED_CODE();
 
@@ -1202,40 +1214,141 @@ RtPacketObject::GetPresentationPosition(
     {
         rtPacketInfo = m_inputRtPacketInfo;
         numOfDevices = m_numOfInputDevices;
-        bytesPerSample = m_inputBytesPerSample;
     }
     else
     {
         rtPacketInfo = m_outputRtPacketInfo;
         numOfDevices = m_numOfOutputDevices;
-        bytesPerSample = m_outputBytesPerSample;
     }
 
     RETURN_NTSTATUS_IF_TRUE(deviceIndex >= numOfDevices, STATUS_INVALID_PARAMETER);
 
-    ULONG     blockAlign = (bytesPerSample * rtPacketInfo[deviceIndex].Channels);
-    ULONGLONG rtPacketPosition = InterlockedCompareExchange64((LONG64 *)&rtPacketInfo[deviceIndex].RtPacketPosition, -1, -1);
-    ULONGLONG lastPacketStartQpcPosition = InterlockedCompareExchange64((LONG64 *)&rtPacketInfo[deviceIndex].LastPacketStartQpcPosition, -1, -1);
+    *positionInBlocks = EstimatePosition(isInput, rtPacketInfo[deviceIndex], *qpcPosition);
 
-    TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - bytesPerSample, channels, %u, %u", bytesPerSample, rtPacketInfo[deviceIndex].Channels);
-
-    RETURN_NTSTATUS_IF_TRUE(blockAlign == 0, STATUS_UNSUCCESSFUL);
-
-    if (lastPacketStartQpcPosition != 0ULL)
-    {
-        *positionInBlocks = rtPacketPosition / blockAlign;
-    }
-    else
-    {
-        *positionInBlocks = 0ULL;
-    }
-    *qpcPosition = qpcPositionNow;
-
-    TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - *qpcPosition, *positionInBlocks, rtPacketPosition, blockAlign = %llu, %llu, %llu, %u", *qpcPosition, *positionInBlocks, rtPacketPosition, blockAlign);
+    TraceEvents(TRACE_LEVEL_VERBOSE, TRACE_DEVICE, " - *qpcPosition, *positionInBlocks, copied blocks = %llu, %llu, %llu", *qpcPosition, *positionInBlocks, rtPacketInfo[deviceIndex].CopiedBlocks);
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit");
 
     return status;
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+void RtPacketObject::AdvancePosition(
+    RT_PACKET_INFO & rtPacketInfo,
+    ULONG            bytesCopied,
+    ULONG            blockAlign,
+    ULONG            sampleRate,
+    ULONGLONG        firstSampleQpc
+)
+{
+    KIRQL oldIrql;
+
+    KeAcquireSpinLock(&rtPacketInfo.PositionLock, &oldIrql);
+    if ((bytesCopied != 0) && (blockAlign != 0))
+    {
+        rtPacketInfo.ReferenceBlock = rtPacketInfo.RtPacketPosition / blockAlign;
+        rtPacketInfo.ReferenceQpc = (firstSampleQpc != 0ULL) ? firstSampleQpc : KeQueryPerformanceCounter(nullptr).QuadPart;
+        rtPacketInfo.SampleRate = sampleRate;
+        rtPacketInfo.CopiedBlocks = (rtPacketInfo.RtPacketPosition + bytesCopied) / blockAlign;
+    }
+    rtPacketInfo.RtPacketPosition += bytesCopied;
+    KeReleaseSpinLock(&rtPacketInfo.PositionLock, oldIrql);
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+ULONG RtPacketObject::CompleteCapturePacket(
+    RT_PACKET_INFO & rtPacketInfo,
+    ULONGLONG        packetStartQpc
+)
+{
+    KIRQL oldIrql;
+
+    KeAcquireSpinLock(&rtPacketInfo.PositionLock, &oldIrql);
+    const ULONG completedPacket = (ULONG)InterlockedIncrement((PLONG)&rtPacketInfo.RtPacketCurrentPacket) - 1;
+    rtPacketInfo.LastPacketStartQpcPosition = packetStartQpc;
+    KeReleaseSpinLock(&rtPacketInfo.PositionLock, oldIrql);
+
+    return completedPacket;
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+void RtPacketObject::ReadCapturePacket(
+    RT_PACKET_INFO & rtPacketInfo,
+    ULONG &          lastCapturePacket,
+    ULONGLONG &      packetStartQpc
+)
+{
+    KIRQL oldIrql;
+
+    KeAcquireSpinLock(&rtPacketInfo.PositionLock, &oldIrql);
+    lastCapturePacket = rtPacketInfo.RtPacketCurrentPacket - 1;
+    packetStartQpc = rtPacketInfo.LastPacketStartQpcPosition;
+    KeReleaseSpinLock(&rtPacketInfo.PositionLock, oldIrql);
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+ULONGLONG RtPacketObject::EstimatePosition(
+    bool             isInput,
+    RT_PACKET_INFO & rtPacketInfo,
+    ULONGLONG &      qpcPosition
+)
+{
+    const LONGLONG frequency = m_deviceContext->PerformanceCounterFrequency.QuadPart;
+    KIRQL          oldIrql;
+
+    KeAcquireSpinLock(&rtPacketInfo.PositionLock, &oldIrql);
+
+    // Under the lock, so that a later time never gets an earlier position.
+    const LONGLONG now = KeQueryPerformanceCounter(nullptr).QuadPart;
+
+    if ((rtPacketInfo.ReferenceQpc != 0ULL) && (frequency != 0LL))
+    {
+        //
+        // Samples to play are copied some time before the device gets them, so the reference is usually in the future there.
+        // The position never passes the samples that were copied. Recorded samples are copied after the device sent them.
+        //
+        const LONGLONG elapsed = max(-frequency, min(frequency, now - (LONGLONG)rtPacketInfo.ReferenceQpc)); // At most 1 s
+        const LONGLONG estimate = (LONGLONG)rtPacketInfo.ReferenceBlock + ((elapsed * rtPacketInfo.SampleRate) / frequency);
+        const LONGLONG limit = (LONGLONG)rtPacketInfo.CopiedBlocks + (isInput ? (((LONGLONG)rtPacketInfo.SampleRate * c_maximumCaptureLeadMs) / 1000LL) : 0LL);
+        const LONGLONG position = min(estimate, limit);
+
+        if (position > (LONGLONG)rtPacketInfo.ReportedBlocks)
+        {
+            rtPacketInfo.ReportedBlocks = position;
+        }
+    }
+
+    const ULONGLONG reportedBlocks = rtPacketInfo.ReportedBlocks;
+    KeReleaseSpinLock(&rtPacketInfo.PositionLock, oldIrql);
+
+    qpcPosition = now;
+    return reportedBlocks;
+}
+
+_Use_decl_annotations_
+NONPAGED_CODE_SEG
+void RtPacketObject::ResetPosition(
+    RT_PACKET_INFO & rtPacketInfo,
+    bool             isNewStream
+)
+{
+    KIRQL oldIrql;
+
+    KeAcquireSpinLock(&rtPacketInfo.PositionLock, &oldIrql);
+    rtPacketInfo.ReferenceQpc = 0ULL;
+    if (isNewStream)
+    {
+        rtPacketInfo.RtPacketPosition = 0ULL;
+        rtPacketInfo.LastPacketStartQpcPosition = 0ULL;
+        rtPacketInfo.ReferenceBlock = 0ULL;
+        rtPacketInfo.CopiedBlocks = 0ULL;
+        rtPacketInfo.ReportedBlocks = 0ULL;
+    }
+    KeReleaseSpinLock(&rtPacketInfo.PositionLock, oldIrql);
 }
 
 _Use_decl_annotations_

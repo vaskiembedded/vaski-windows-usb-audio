@@ -341,6 +341,7 @@ CStreamEngine::ReleaseHardware()
     ASSERT(m_currentState == AcxStreamStatePause);
 
     m_currentState = AcxStreamStateStop;
+    m_pausedPosition = 0ULL;
 
 exit:
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit");
@@ -369,6 +370,15 @@ CStreamEngine::Pause()
         // Error out.
         status = STATUS_INVALID_STATE_TRANSITION;
         goto exit;
+    }
+
+    {
+        ULONGLONG position = 0ULL;
+        ULONGLONG qpcPosition = 0ULL;
+        if (NT_SUCCESS(m_audioIsochronousEngine->StreamGetPresentationPosition(m_input, m_deviceIndex, &position, &qpcPosition)))
+        {
+            m_pausedPosition = position;
+        }
     }
 
     m_currentState = AcxStreamStatePause;
@@ -435,7 +445,8 @@ CStreamEngine::GetPresentationPosition(
     }
     else
     {
-        *PositionInBlocks = 0;
+        // A paused stream keeps its position.
+        *PositionInBlocks = (m_currentState == AcxStreamStatePause) ? m_pausedPosition : 0;
         *QPCPosition = KeQueryPerformanceCounter(nullptr).QuadPart;
     }
 
@@ -500,8 +511,9 @@ CStreamEngine::GetHWLatency(
     PAGED_CODE();
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Entry");
 
+    // The whole delay is in Delay. Windows takes FifoSize for memory that it must stay ahead of.
     *FifoSize = 128;
-    *Delay = 0;
+    *Delay = m_audioIsochronousEngine->GetStreamDelay(m_input);
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit");
 
