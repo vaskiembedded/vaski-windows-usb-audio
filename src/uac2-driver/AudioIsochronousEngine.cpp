@@ -4992,36 +4992,19 @@ NTSTATUS AudioIsochronousEngine::StartAsioStream(
         }
         ReleaseAsioWaitLock();
 
-        if ((m_startCounterWdmAudio == 0) || !IsIsoStreamRunning())
+        // A stream that Windows audio started has its output one transfer further ahead of the input than ASIO needs, and that
+        // isn't in the latency that the application was given. So every ASIO session starts with a new stream.
+        if (m_streamObject != nullptr)
         {
-            status = EnsureIsoStream();
-            if (NT_SUCCESS(status))
-            {
-                AcquireAsioWaitLock();
-                if (m_asioBufferObject != nullptr)
-                {
-                    m_asioBufferObject->SetReady();
-                }
-                ReleaseAsioWaitLock();
-            }
+            StopIsoStream();
         }
-        else
+        status = EnsureIsoStream();
+        if (NT_SUCCESS(status))
         {
             AcquireAsioWaitLock();
             if (m_asioBufferObject != nullptr)
             {
-                // Windows audio kept the stream running, so its ASIO counters belong to the
-                // previous session.
-                if (m_streamObject != nullptr)
-                {
-                    m_streamObject->ResetAsioPositions();
-                }
                 m_asioBufferObject->SetReady();
-                status = STATUS_SUCCESS;
-            }
-            else
-            {
-                status = STATUS_UNSUCCESSFUL;
             }
             ReleaseAsioWaitLock();
         }
